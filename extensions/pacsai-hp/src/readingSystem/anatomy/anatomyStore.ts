@@ -47,6 +47,7 @@ import {
   type RsAnatomyLabel,
   type RsAnatomyLabelmap,
   type RsAnatomySeries,
+  type RsSkullMidline,
 } from './anatomyContract';
 import {
   affineDifference,
@@ -72,9 +73,16 @@ export interface AnatomySettings {
   /** 0.1 .. 1 */
   opacity: number;
   style: AnatomyStyle;
+  /** The skull's midline plane on a head series' views (where the document has one). */
+  midline: boolean;
 }
 
-export const DEFAULT_SETTINGS: AnatomySettings = { enabled: true, opacity: 0.35, style: 'fill' };
+export const DEFAULT_SETTINGS: AnatomySettings = {
+  enabled: true,
+  opacity: 0.35,
+  style: 'fill',
+  midline: true,
+};
 /** The other labels' strength while one structure is in the spotlight. */
 export const SPOTLIGHT_DIM = 0.25;
 /** The reading system checks a labelmap's affine to this (mm); so does the viewer. */
@@ -285,6 +293,8 @@ export interface AnatomySeriesView {
   /** Its labelmap's slice spacing, mm, and whether its slices follow one another along the body. */
   sliceMm: number;
   alongBody: boolean;
+  /** The skull's midline plane its frame carries (drawn when available), or null. */
+  midline: RsSkullMidline | null;
 }
 
 export interface AnatomySnapshot {
@@ -317,6 +327,17 @@ export interface AnatomyRenderSet {
   /** The highlighted structure, for its name on the images. */
   focus: { key: string; name: string; color: Rgb } | null;
   revision: number;
+}
+
+/** A skull plane to draw on the views of its series and its frame of reference: for the overlay. */
+export interface AnatomySkullPlane {
+  series: number;
+  /** A point on the plane and its unit normal (to the patient's left), LPS mm. */
+  point: Vec3;
+  normal: Vec3;
+  /** Its series' grid, LPS to (column, row, slice) indices, and its shape (slices, rows, columns): the image a volume view clips the line to. */
+  indexFromLps: Mat4 | null;
+  shape: [number, number, number] | null;
 }
 
 /** Where a selected structure is: for the navigator. */
@@ -354,6 +375,8 @@ export interface AnatomyStore {
   setEnabled(enabled: boolean): void;
   setOpacity(opacity: number): void;
   setStyle(style: AnatomyStyle): void;
+  /** The skull's midline on the views, on or off (kept with the other layer settings). */
+  setMidline(on: boolean): void;
   setTaskVisible(series: number, task: string, visible: boolean): void;
   setStructureVisible(key: string, visible: boolean): void;
   /**
@@ -377,6 +400,12 @@ export interface AnatomyStore {
   /** The series index for a series UID, when it has drawable layers. */
   seriesOf(seriesUID: string): number | null;
   renderSetFor(seriesUID: string): AnatomyRenderSet | null;
+  /**
+   * The skull plane to draw on a view of this series: its own, else one of a
+   * series with this frame of reference (invariant 21: the plane's frame
+   * first); null while the midline is off or there is none.
+   */
+  skullPlaneFor(seriesUID: string, frameOfReferenceUID: string | null): AnatomySkullPlane | null;
   /** The structures under a world point (LPS mm) of a series, topmost first. */
   structuresAt(seriesUID: string, world: Vec3): AnatomyStructure[];
   /** The overlay's verdict on a series' images against its grid. */
@@ -434,6 +463,7 @@ export function readSettings(raw: string | null | undefined): AnatomySettings {
           ? clampOpacity(v.opacity)
           : DEFAULT_SETTINGS.opacity,
       style: v.style === 'outline' || v.style === 'fill' ? v.style : DEFAULT_SETTINGS.style,
+      midline: typeof v.midline === 'boolean' ? v.midline : DEFAULT_SETTINGS.midline,
     };
   } catch (_) {
     return { ...DEFAULT_SETTINGS };
@@ -943,6 +973,7 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
         related: 0,
         sliceMm,
         alongBody: s.grid ? alongBodyOf(s.grid.affineRAS) : false,
+        midline: s.midline,
       };
     });
     const drawable = series.some(s => s.tasks.length > 0);
@@ -1095,6 +1126,13 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
         set({ settings });
       }
     },
+    setMidline(on) {
+      if (typeof on === 'boolean' && on !== state.settings.midline) {
+        const settings = { ...state.settings, midline: on };
+        saveSettings(settings);
+        set({ settings });
+      }
+    },
     setTaskVisible(series, task, visible) {
       const t = state.series[series]?.tasks.find(x => x.task === task);
       if (t && t.visible !== visible) {
@@ -1175,6 +1213,30 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
         }
       }
       return rs ?? null;
+    },
+    skullPlaneFor(seriesUID, frameOfReferenceUID) {
+      if (!doc || !state.settings.midline) {
+        return null;
+      }
+      const drawable = doc.series
+        .map((s, index) => ({ s, index }))
+        .filter(({ s }) => s.midline?.available && s.midline.point && s.midline.normal);
+      const found =
+        drawable.find(({ s }) => s.seriesUID === seriesUID) ??
+        (frameOfReferenceUID
+          ? drawable.find(({ s }) => s.frameOfReferenceUID === frameOfReferenceUID)
+          : undefined);
+      if (!found) {
+        return null;
+      }
+      const { s, index } = found;
+      return {
+        series: index,
+        point: s.midline!.point!,
+        normal: s.midline!.normal!,
+        indexFromLps: s.grid ? indexFromLps(s.grid.affineRAS) : null,
+        shape: s.grid ? s.grid.shape : null,
+      };
     },
     structuresAt(seriesUID, world) {
       const rs = store.renderSetFor(seriesUID);

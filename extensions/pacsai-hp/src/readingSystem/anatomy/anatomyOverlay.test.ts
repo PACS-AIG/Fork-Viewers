@@ -99,14 +99,14 @@ const flush = async (n = 30) => {
 };
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 
-async function loadedStore() {
+async function loadedStore(series: Record<string, unknown> = {}) {
   const base: Record<string, number[]> = {
     trunk_cavities: CAVITIES,
     total: ORGANS,
     vertebrae_pp: VERTEBRAE,
   };
   const files: Record<string, Uint8Array> = {};
-  const raw = makeAnatomyDoc();
+  const raw = makeAnatomyDoc({}, series);
   for (const lm of raw.series[0].labelmaps as Array<{ task: string; sha256: string }>) {
     const f = new Uint8Array(
       gzipSync(makeNifti({ dims: [GRID.nx, GRID.ny, GRID.nz], data: base[lm.task], sform: AFFINE }))
@@ -837,8 +837,10 @@ describe('the selected structure on the images: the spotlight, its name, the lan
     const name = nameOf(inner);
     const marks = marksOf(inner);
     expect(name.style.display).toBe('none');
-    // Between the layers and the annotations, and never in the pointer's way.
-    expect(marks.previousElementSibling?.hasAttribute('data-pacsai-anatomy-layer')).toBe(true);
+    // Between the layers (and the midline over them) and the annotations, and never in the pointer's way.
+    const guides = marks.previousElementSibling;
+    expect(guides?.hasAttribute('data-pacsai-anatomy-guides')).toBe(true);
+    expect(guides?.previousElementSibling?.hasAttribute('data-pacsai-anatomy-layer')).toBe(true);
     expect(name.previousElementSibling).toBe(marks);
     expect([marks.style.pointerEvents, name.style.pointerEvents]).toEqual(['none', 'none']);
 
@@ -1009,5 +1011,147 @@ describe('the selected structure on the images: the spotlight, its name, the lan
     esc(document.body);
     expect(store.getSnapshot().selected).toBe('0/total/1');
     document.removeEventListener('keydown', ohifEsc);
+  });
+});
+
+describe("the skull's midline on the views (RS-36, D-288; contract 1.22's brief)", () => {
+  /** The test series' frame with a skull plane at world x = `x`, its normal to the patient's left. */
+  const withMidline = (x = 0) => ({
+    frame: {
+      midline: {
+        source: 'skull',
+        available: true,
+        point: [x, 0, 0],
+        normal: [1, 0, 0],
+        symmetry: 0.95,
+        imaged_fraction: 1,
+      },
+    },
+  });
+  const guidesOf = (inner: HTMLElement) =>
+    inner.querySelector('svg[data-pacsai-anatomy-guides]') as SVGSVGElement;
+  const ends = (inner: HTMLElement) => {
+    const line = guidesOf(inner).querySelector('line[data-pacsai-midline]')!;
+    return ['x1', 'y1', 'x2', 'y2'].map(k => Number(line.getAttribute(k)));
+  };
+  /** A volume viewport (no stack index) whose canvas maps to the world as given. */
+  function volumeViewport(
+    id: string,
+    imageId: string,
+    toWorld: (x: number, y: number) => number[]
+  ) {
+    const element = document.createElement('div');
+    const inner = document.createElement('div');
+    inner.className = 'viewport-element';
+    const canvas = document.createElement('canvas');
+    canvas.className = 'cornerstone-canvas';
+    inner.append(canvas);
+    element.append(inner);
+    document.body.append(element);
+    Object.defineProperty(inner, 'clientWidth', { value: 200 });
+    Object.defineProperty(inner, 'clientHeight', { value: 150 });
+    const vp = {
+      id,
+      element,
+      getImageIds: () => [imageId],
+      getCurrentImageId: () => imageId,
+      canvasToWorld: ([x, y]: [number, number]) => toWorld(x, y),
+      jumpToWorld: jest.fn(() => true),
+    };
+    cs.enabled.set(element, { viewport: vp });
+    return { element, inner, vp };
+  }
+  beforeEach(() => {
+    puts.length = 0;
+    frames.length = 0;
+    cs.enabled.clear();
+    cs.meta.clear();
+    document.body.innerHTML = '';
+  });
+
+  it('dashes the cut on a view of its series, over the labels and under the name, slice after slice, with its own switch', async () => {
+    const store = await loadedStore(withMidline());
+    registerImages(SERIES, 'a');
+    const { element, inner, state } = viewport('vp1', 'a', 3, false, 25);
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element });
+    rendered(element);
+    runFrames();
+    const guides = guidesOf(inner);
+    expect(guides.style.display).toBe('block');
+    expect(guides.previousElementSibling?.hasAttribute('data-pacsai-anatomy-layer')).toBe(true);
+    expect(guides.nextElementSibling?.hasAttribute('data-pacsai-anatomy-marks')).toBe(true);
+    expect(guides.style.pointerEvents).toBe('none');
+    // World x = 0 on this view (25 CSS px an image pixel of 2 mm): canvas x 112.5, top to bottom.
+    expect(ends(inner)).toEqual([112.5, 0, 112.5, 150]);
+    const line = guides.querySelector('line[data-pacsai-midline]')!;
+    expect(line.getAttribute('stroke-dasharray')).toBe('7 5');
+    expect((overlay.harnessState().viewports as Array<{ midline: unknown }>)[0].midline).toEqual({
+      state: 'line',
+      from: [112.5, 0],
+      to: [112.5, 150],
+    });
+    // Another slice of the series: the same cut.
+    state.slice = 1;
+    rendered(element);
+    runFrames();
+    expect(ends(inner)).toEqual([112.5, 0, 112.5, 150]);
+    // The labels off: the midline stays; the midline off: it goes, and comes back.
+    store.setEnabled(false);
+    runFrames();
+    expect(guides.style.display).toBe('block');
+    store.setMidline(false);
+    runFrames();
+    expect(guides.style.display).toBe('none');
+    expect((overlay.harnessState().viewports as Array<{ midline: unknown }>)[0].midline).toBeNull();
+    store.setMidline(true);
+    runFrames();
+    expect(guides.style.display).toBe('block');
+    overlay.destroy();
+    expect(inner.querySelector('svg[data-pacsai-anatomy-guides]')).toBeNull();
+  });
+
+  it("draws it on another series of its frame of reference, never on another frame's, and none on a view near its plane", async () => {
+    const store = await loadedStore(withMidline(-2));
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    // Another series in the plane's frame of reference (a reformat, say), as a volume view: axial.
+    cs.meta.set('generalSeriesModule|b0', { seriesInstanceUID: '2.25.1040' });
+    cs.meta.set('imagePlaneModule|b0', { frameOfReferenceUID: '2.25.1003' });
+    const same = volumeViewport('vp-b', 'b0', (x, y) => [
+      -10 + 0.1 * (x - 0.5),
+      -7.5 + 0.1 * (y - 0.5),
+      16,
+    ]);
+    // One of another frame of reference.
+    cs.meta.set('generalSeriesModule|c0', { seriesInstanceUID: '2.25.1050' });
+    cs.meta.set('imagePlaneModule|c0', { frameOfReferenceUID: '2.25.7777' });
+    const other = volumeViewport('vp-c', 'c0', (x, y) => [
+      -10 + 0.1 * (x - 0.5),
+      -7.5 + 0.1 * (y - 0.5),
+      16,
+    ]);
+    // A sagittal view of the series: parallel to the plane.
+    cs.meta.set('generalSeriesModule|d0', { seriesInstanceUID: SERIES });
+    const sagittal = volumeViewport('vp-d', 'd0', (x, y) => [
+      -2,
+      -7.5 + 0.1 * (x - 0.5),
+      20 - 0.1 * (y - 0.5),
+    ]);
+    for (const v of [same, other, sagittal]) {
+      fire('CORNERSTONE_ELEMENT_ENABLED', { element: v.element });
+      rendered(v.element);
+    }
+    runFrames();
+    // x = -2 mm: (-2 + 10) / 0.1 + 0.5 = 80.5 px across; clipped to the series' grid, whose rows
+    // reach y = -7 to 5 mm (canvas 5.5 to 125.5), not the view's whole height.
+    expect(ends(same.inner)).toEqual([80.5, 5.5, 80.5, 125.5]);
+    expect(guidesOf(same.inner).style.display).toBe('block');
+    expect(guidesOf(other.inner).style.display).toBe('none');
+    const states = (
+      overlay.harnessState().viewports as Array<{ midline: { state: string } | null }>
+    ).map(v => v.midline?.state ?? null);
+    expect(states).toEqual(['line', null, 'parallel']);
+    expect(guidesOf(sagittal.inner).style.display).toBe('none');
+    overlay.destroy();
   });
 });

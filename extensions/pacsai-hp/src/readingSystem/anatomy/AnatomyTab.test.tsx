@@ -8,7 +8,7 @@ import { RsHttpError } from '../rsClient';
 import { RsRefused } from '../rsContract';
 import { readAnatomy } from './anatomyContract';
 import { createAnatomyStore, type AnatomyClient, type AnatomyTarget } from './anatomyStore';
-import { formatVolume, LOCALIZATION_TITLE, resampledNote } from './AnatomyTab';
+import { formatVolume, LOCALIZATION_TITLE, midlineNote, resampledNote } from './AnatomyTab';
 import {
   AFFINE,
   CAVITIES,
@@ -217,11 +217,108 @@ describe("the pane's Anatomy tab (RS-36)", () => {
         related: 1,
         sliceMm: 0.75,
         alongBody: false,
+        midline: null,
       })
     ).toBe(
       'Also drawn on 1 other series of the same acquisition, resampled from this labelmap: across its slices, their outlines step every 0.75 mm.'
     );
     destroy();
+  });
+
+  it("offers a Midline switch where a series has the skull's plane, and says how good the plane is, or why there is none", async () => {
+    const { s } = await store(undefined, raw => {
+      (raw.series[0] as Record<string, unknown>).frame = {
+        midline: {
+          source: 'skull',
+          available: true,
+          point: [0, 0, 0],
+          normal: [1, 0, 0],
+          symmetry: 0.944,
+          imaged_fraction: 0.98,
+          check: { status: 'consistent', reason: '3 of 3 pairs agree within 6 mm and 10 degrees' },
+        },
+      };
+    });
+    const { column, destroy } = mount(fakeController(), s);
+    await act(async () => {
+      s.enter(STUDY);
+      await flush();
+    });
+    const box = column.querySelector('[data-rs-anatomy-midline]') as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    expect(box.closest('label')?.textContent).toBe('Midline');
+    expect(column.querySelector('[data-rs-anatomy-midline-note]')?.textContent).toBe(
+      "Midline: the skull's plane, dashed on the images (symmetry 0.94, 98% of the skull's mirror image in the series). Paired landmarks agree: 3 of 3 pairs agree within 6 mm and 10 degrees."
+    );
+    act(() => {
+      fireEvent.click(box);
+    });
+    expect(s.getSnapshot().settings.midline).toBe(false);
+    expect(box.checked).toBe(false);
+    // The labels' own switch leaves it alone.
+    act(() => {
+      fireEvent.click(column.querySelector('[data-rs-anatomy-enabled]')!);
+    });
+    expect(s.getSnapshot().settings).toMatchObject({ enabled: false, midline: false });
+    destroy();
+
+    // A plane the reading system could not give: no switch, and the reason under the series.
+    const unavailable = await store(undefined, raw => {
+      (raw.series[0] as Record<string, unknown>).frame = {
+        midline: {
+          source: 'skull',
+          available: false,
+          reason: "0.42 of the skull's mirror image lies in the series, below 0.5",
+        },
+      };
+    });
+    const second = mount(fakeController(), unavailable.s);
+    await act(async () => {
+      unavailable.s.enter(STUDY);
+      await flush();
+    });
+    expect(second.column.querySelector('[data-rs-anatomy-midline]')).toBeNull();
+    expect(second.column.querySelector('[data-rs-anatomy-midline-note]')?.textContent).toBe(
+      "Midline not drawn: 0.42 of the skull's mirror image lies in the series, below 0.5."
+    );
+    second.destroy();
+
+    // A body series (the spine's trace): neither.
+    const body = await store();
+    const third = mount(fakeController(), body.s);
+    await act(async () => {
+      body.s.enter(STUDY);
+      await flush();
+    });
+    expect(third.column.querySelector('[data-rs-anatomy-midline]')).toBeNull();
+    expect(third.column.querySelector('[data-rs-anatomy-midline-note]')).toBeNull();
+    third.destroy();
+    // An unevaluable pair check and no quality numbers, worded plainly.
+    expect(
+      midlineNote({
+        index: 0,
+        description: '',
+        withheld: null,
+        unnamed: 0,
+        invalid: null,
+        tasks: [],
+        related: 0,
+        sliceMm: 5,
+        alongBody: true,
+        midline: {
+          available: true,
+          point: [0, 0, 0],
+          normal: [1, 0, 0],
+          reason: null,
+          symmetry: null,
+          imagedFraction: null,
+          skullMl: null,
+          check: { status: 'unevaluable', reason: 'fewer than 2 pairs named' },
+        },
+      })
+    ).toBe(
+      "Midline: the skull's plane, dashed on the images. Paired landmarks could not be checked: fewer than 2 pairs named."
+    );
   });
 
   it("brings a structure into view from its name, shows and hides it from its box, and sets the layers' look", async () => {
@@ -272,7 +369,12 @@ describe("the pane's Anatomy tab (RS-36)", () => {
         target: { value: '60' },
       });
     });
-    expect(s.getSnapshot().settings).toEqual({ enabled: true, opacity: 0.6, style: 'outline' });
+    expect(s.getSnapshot().settings).toEqual({
+      enabled: true,
+      opacity: 0.6,
+      style: 'outline',
+      midline: true,
+    });
     act(() => {
       fireEvent.click(column.querySelector('[data-rs-anatomy-enabled]')!);
     });

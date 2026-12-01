@@ -50,6 +50,18 @@ export const SIZE = 64;
 export const PIXEL_MM = 4;
 export const SLICE_MM = 5;
 export const ipp = (k: number) => [-128, -128, -50 + SLICE_MM * k];
+/**
+ * A skull plane as a head series' frame carries one (D-288), made up for the
+ * test: through the liver block's centre (column 15.5, row 27.5), turned 6
+ * degrees about the body's axis as a head can be, so not the image's vertical.
+ */
+export const MIDLINE_TURN_DEG = 6;
+const MIDLINE_POINT = [-128 + PIXEL_MM * 15.5, -128 + PIXEL_MM * 27.5, 0];
+const MIDLINE_NORMAL = [
+  Math.cos((MIDLINE_TURN_DEG * Math.PI) / 180),
+  Math.sin((MIDLINE_TURN_DEG * Math.PI) / 180),
+  0,
+];
 
 const inBody = (u: number, v: number) => ((u - 31.5) / 28) ** 2 + ((v - 31.5) / 24) ** 2 <= 1;
 const inLiver = (u: number, v: number, k: number) =>
@@ -273,7 +285,23 @@ function anatomyJson(study: string) {
         seriesUID: SERIES,
         frameOfReferenceUID: FRAME_OF_REFERENCE,
         grid: { shape: [SLICES, SIZE, SIZE], affineRAS: AFFINE },
-        frame: {},
+        frame: {
+          midline: {
+            source: 'skull',
+            available: true,
+            point: MIDLINE_POINT,
+            normal: MIDLINE_NORMAL,
+            symmetry: 0.93,
+            imaged_fraction: 1,
+            skull_ml: 650,
+            check: {
+              status: 'consistent',
+              reason: '3 of 3 pairs agree within 6 mm and 10 degrees',
+              pairs: {},
+              skipped: [],
+            },
+          },
+        },
         labelmaps: [
           {
             task: 'total',
@@ -810,6 +838,49 @@ export function defineAnatomyTest(want: 'cpu' | 'gpu'): void {
         path: path.join(__dirname, 'test-results', `anatomy-layers-${rendering}.png`),
       });
     }
+
+    // The skull's midline (D-288; contract 1.22's brief), dashed over the image on the same view:
+    // through the liver block's centre on cornerstone's own canvas, leaning 6 degrees from the
+    // vertical as the plane is turned; its quality under the series; its own switch.
+    const midline = () =>
+      page.evaluate(() => {
+        const layer = document.querySelector('canvas[data-pacsai-anatomy-layer]');
+        const svg = layer?.parentElement?.querySelector(
+          'svg[data-pacsai-anatomy-guides]'
+        ) as SVGSVGElement | null;
+        const line = svg?.querySelector('line[data-pacsai-midline]');
+        return svg && line
+          ? {
+              shown: svg.style.display !== 'none',
+              ends: ['x1', 'y1', 'x2', 'y2'].map(k => Number(line.getAttribute(k))),
+              dash: line.getAttribute('stroke-dasharray'),
+            }
+          : null;
+      });
+    const drawnLine = await midline();
+    expect(drawnLine?.shown).toBe(true);
+    expect(drawnLine?.dash).toBe('7 5');
+    const [mx1, my1, mx2, my2] = drawnLine!.ends;
+    const block = centre(at.bright.left)!;
+    const length = Math.hypot(mx2 - mx1, my2 - my1);
+    const off = Math.abs((mx2 - mx1) * (block.y - my1) - (my2 - my1) * (block.x - mx1)) / length;
+    const lean = (Math.atan2(Math.abs(mx2 - mx1), Math.abs(my2 - my1)) * 180) / Math.PI;
+    const lineReport = JSON.stringify({ rendering, ends: drawnLine!.ends, block, voxel });
+    expect(off, lineReport).toBeLessThanOrEqual(Math.max(1.5, voxel * 0.15));
+    expect(Math.abs(lean - MIDLINE_TURN_DEG), lineReport).toBeLessThan(0.5);
+    // Clipped to the image: it ends within the canvas, longer than half the image is tall.
+    expect(length).toBeGreaterThan(0.5 * 64 * voxel);
+    await expect(pane(page).locator('[data-rs-anatomy-midline-note]')).toHaveText(
+      "Midline: the skull's plane, dashed on the images (symmetry 0.93, 100% of the skull's mirror image in the series). Paired landmarks agree: 3 of 3 pairs agree within 6 mm and 10 degrees."
+    );
+    const midlineBox = pane(page).locator('[data-rs-anatomy-midline]');
+    await expect(midlineBox).toBeChecked();
+    await midlineBox.uncheck();
+    await expect.poll(async () => (await midline())?.shown).toBe(false);
+    await midlineBox.check();
+    await expect.poll(async () => (await midline())?.shown).toBe(true);
+    // Out of the box again: Esc typed in a field is the field's, and the steps below press it.
+    await midlineBox.blur();
 
     // The liver in the spotlight: the kidney at a quarter of its strength, the liver named
     // beside it, the leader ending inside it, the name clear of it.

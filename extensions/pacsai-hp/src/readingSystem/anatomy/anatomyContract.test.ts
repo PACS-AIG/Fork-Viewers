@@ -458,3 +458,114 @@ describe('the anatomy artifact as the pane reads it (RS-36, contract 1.10)', () 
     ).toBeNull();
   });
 });
+
+describe("the skull's midline plane in a series' frame (RS-36, D-288; contract 1.22's brief)", () => {
+  /** A head series' frame as the reading system publishes it (made-up numbers). */
+  const skull = (over: Record<string, unknown> = {}) => ({
+    frame: {
+      available: false,
+      reason: 'no vertebral frame on a head',
+      midline: {
+        source: 'skull',
+        available: true,
+        point: [0.4, -230.0, -640.0],
+        normal: [0.996, -0.087, 0.0],
+        skull_ml: 690.0,
+        symmetry: 0.94,
+        imaged_fraction: 1.0,
+        check: {
+          status: 'consistent',
+          reason: '3 of 3 pairs agree within 6 mm and 10 degrees',
+          pairs: { eye: { agrees: true, angle_deg: 1.7, midpoint_mm: 0.3 } },
+          skipped: [],
+        },
+        ...over,
+      },
+    },
+  });
+
+  it('reads an available skull plane: its point, its normal made unit length, its quality and its pair check', () => {
+    const m = series(skull()).midline!;
+    expect(m.available).toBe(true);
+    expect(m.point).toEqual([0.4, -230, -640]);
+    expect(Math.hypot(...m.normal!)).toBeCloseTo(1, 12);
+    expect(m.normal![0]).toBeCloseTo(0.996 / Math.hypot(0.996, 0.087), 12);
+    expect([m.symmetry, m.imagedFraction, m.skullMl, m.reason]).toEqual([0.94, 1, 690, null]);
+    expect(m.check).toEqual({
+      status: 'consistent',
+      reason: '3 of 3 pairs agree within 6 mm and 10 degrees',
+    });
+    // The series itself reads as before.
+    expect(series(skull()).invalid).toBeNull();
+  });
+
+  it('keeps an unavailable plane’s reason and quality, never its point to draw', () => {
+    const m = series(
+      skull({
+        available: false,
+        reason: "the skull's symmetry index is 0.41, below 0.6",
+        symmetry: 0.41,
+      })
+    ).midline!;
+    expect(m.available).toBe(false);
+    expect([m.point, m.normal]).toEqual([null, null]);
+    expect(m.reason).toBe("the skull's symmetry index is 0.41, below 0.6");
+    expect(m.symmetry).toBe(0.41);
+    // With only a reason, as a series without a skull gives it.
+    const bare = series({
+      frame: {
+        midline: {
+          source: 'skull',
+          available: false,
+          reason: 'total gave no skull on this series',
+        },
+      },
+    }).midline!;
+    expect([bare.available, bare.reason, bare.symmetry, bare.check]).toEqual([
+      false,
+      'total gave no skull on this series',
+      null,
+      null,
+    ]);
+    expect(
+      series({ frame: { midline: { source: 'skull', available: false } } }).midline!.reason
+    ).toBe('no reason given');
+  });
+
+  it("reads the spine's trace a body protocol publishes under the same key as no plane, and a 1.21 frame without one as none", () => {
+    expect(
+      series({
+        frame: {
+          available: true,
+          midline: { x0: 1.2, y0: -30.5, x_slope: 0.01, y_slope: -0.02, from: ['L1', 'L2'] },
+        },
+      }).midline
+    ).toBeNull();
+    expect(series({ frame: { levels: [] } }).midline).toBeNull();
+    expect(series({ frame: undefined }).midline).toBeNull();
+    expect(series({ frame: 'skull' }).midline).toBeNull();
+  });
+
+  it('drops a malformed plane and never throws: the series still reads', () => {
+    const bad: Array<Record<string, unknown>> = [
+      { point: undefined },
+      { point: [0, 0] },
+      { point: [0, 'x', 0] },
+      { normal: [0, 0, 0] },
+      { normal: [Infinity, 0, 0] },
+      { available: 'yes' },
+      { source: 'spine' },
+    ];
+    for (const over of bad) {
+      const s = series(skull(over));
+      expect(s.midline).toBeNull();
+      expect(s.invalid).toBeNull();
+      expect(s.labelmaps).toHaveLength(3);
+    }
+    // Quality values that are not numbers, or a check without a status, are left out.
+    const m = series(
+      skull({ symmetry: 'high', imaged_fraction: null, check: { reason: 'x' } })
+    ).midline!;
+    expect([m.available, m.symmetry, m.imagedFraction, m.check]).toEqual([true, null, null, null]);
+  });
+});
