@@ -144,3 +144,94 @@ describe('the reading system switches (RS-36)', () => {
     expect(currentReadingSystem()?.getSnapshot().phase).toBe('idle');
   });
 });
+
+describe("the study's measured lines through the session (RS-36, contract 1.22's brief)", () => {
+  it("hands the evidence view's lines to the overlay, jumps to a sentence's line opening nothing, and opens the study's view with no sentence", async () => {
+    window.PACSAI_READING_SYSTEM_API = '/rs-api';
+    window.PACSAI_READING_SYSTEM_MODE = 'fixture';
+    const line = (z: number) => ({
+      kind: 'septum_on_ventricle_parts_against_skull_plane',
+      ends_mm: [
+        [2.4, -29.3, z],
+        [0, -29.5, z],
+      ],
+      frameOfReferenceUID: '2.25.3003',
+      seriesUID: '2.25.3002',
+      sopInstanceUID: null,
+    });
+    const evidence = makeEvidence();
+    evidence.findings[0] = {
+      ...evidence.findings[0],
+      canonical: { ...evidence.findings[0].canonical, direction: 'left', line: line(35) },
+    };
+    (evidence as unknown as { measurements: unknown[] }).measurements = [
+      {
+        entryId: 'M-1',
+        kind: 'plain_measurement',
+        section: 'ventricles_and_extra_axial_spaces',
+        tier: 'available',
+        quantity: 'midline_shift',
+        authorization: 'permitted_derivation',
+        canonical: { value: 2.434, display: 2, units: 'mm', direction: 'right', line: line(40) },
+      },
+    ];
+    const answers: Record<string, unknown> = {
+      report: makeReport(),
+      versions: makeVersions({ opened: true }),
+      inbox: makeInbox(),
+      evidence_view: evidence,
+      snapshots: makeSnapshot(),
+    };
+    (window as unknown as { fetch: unknown }).fetch = jest.fn(async (url: string) => {
+      const key = Object.keys(answers).find(k => url.includes(`/${k}`)) ?? '';
+      return key
+        ? { status: 200, ok: true, json: async () => answers[key] }
+        : { status: 404, ok: false, json: async () => ({}) };
+    });
+    const { dock, column } = fakeDock();
+    await act(async () => {
+      enterReadingSystem('study-x', dock);
+      await flush();
+    });
+    const harness = () =>
+      (
+        window as unknown as {
+          __pacsaiReadingSystem: {
+            getState: () => {
+              copilotOpen?: boolean;
+              anatomy: { lines: unknown[]; counts: Record<string, number> };
+            };
+          };
+        }
+      ).__pacsaiReadingSystem.getState();
+    expect(harness().anatomy.lines).toEqual([
+      { key: 'F1', label: '12 mm L' },
+      { key: 'M-1', label: '2 mm R' },
+    ]);
+    // No sentence: the Copilot key opens the study's view, its number kept out of the report.
+    await act(async () => {
+      currentReadingSystem()!.openCopilot();
+      await flush();
+    });
+    const study = column.querySelector('[data-rs-copilot-study]')!;
+    expect(study.querySelector('[data-rs-copilot-measurement="M-1"] span')?.textContent).toBe(
+      'Midline shift · 2 mm to the right · not in the report'
+    );
+    expect(column.querySelector('[data-rs-copilot] h4')?.textContent).toBe('Copilot: this study');
+    // Its Show asks the overlay for the line (no viewports here: asked, and missed).
+    act(() => {
+      (study.querySelector('[data-rs-copilot-show="M-1"]') as HTMLButtonElement).click();
+    });
+    expect(harness().anatomy.counts).toMatchObject({ lineJumps: 1, lineMisses: 1 });
+    act(() => currentReadingSystem()!.closeCopilot());
+    // A sentence whose finding was measured along a line: selected, its line asked for, nothing opened.
+    act(() => {
+      (column.querySelector('[data-rs-passage="p-liver"]') as HTMLElement).click();
+    });
+    expect(currentReadingSystem()!.getSnapshot().selection?.entryId).toBe('F1');
+    expect(currentReadingSystem()!.getSnapshot().copilotOpen).toBe(false);
+    expect(harness().anatomy.counts).toMatchObject({ lineJumps: 2 });
+    // Nothing of it in the draft: the report's text is as served.
+    expect(column.textContent).not.toContain('not in the report');
+  });
+});

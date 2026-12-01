@@ -8,6 +8,10 @@
  * parallel to the plane (a sagittal view) shows no line: the cut would be
  * unstable, and the view is the plane itself or beside it.
  *
+ * A measured line (a midline shift's, from the septum to its foot on the
+ * plane) is drawn where it was measured: its ends projected onto the canvas,
+ * only while the view's plane lies within half a slice of both.
+ *
  * Everything is in DICOM patient (LPS) mm, cornerstone's world. Pure: no
  * window, React or cornerstone here.
  */
@@ -173,4 +177,47 @@ export function planeOnView(view: ViewPlane, plane: Plane, bounds: Bound[] = [])
   const q: [number, number] = [x0 + t1 * dx, y0 + t1 * dy];
   const pFirst = p[1] < q[1] || (p[1] === q[1] && p[0] <= q[0]);
   return { kind: 'line', from: pFirst ? p : q, to: pFirst ? q : p };
+}
+
+/**
+ * A world point on a view's canvas (CSS px), and how far it lies off the
+ * view's plane along its normal (mm); null for a degenerate view.
+ */
+export function toCanvas(
+  view: ViewPlane,
+  world: Vec3
+): { x: number; y: number; off: number } | null {
+  const n = viewNormal(view);
+  const sx = view.stepX;
+  const sy = view.stepY;
+  const a = dot(sx, sx);
+  const b = dot(sx, sy);
+  const c = dot(sy, sy);
+  const det = a * c - b * b;
+  if (!n || Math.abs(det) < 1e-18) {
+    return null;
+  }
+  const r = sub(world, view.origin);
+  const p = dot(sx, r);
+  const q = dot(sy, r);
+  return { x: (c * p - b * q) / det + 0.5, y: (a * q - b * p) / det + 0.5, off: dot(r, n) };
+}
+
+/**
+ * A measured line on a view (contract 1.11's canonical line): its ends on the
+ * canvas, only while the view's plane is within `halfSlice` mm of both (half
+ * a slice: the slice it was measured on); else null.
+ */
+export function segmentOnView(
+  view: ViewPlane,
+  ends: [Vec3, Vec3],
+  halfSlice: number
+): { from: [number, number]; to: [number, number] } | null {
+  const a = toCanvas(view, ends[0]);
+  const b = toCanvas(view, ends[1]);
+  const within = halfSlice + 1e-6;
+  if (!a || !b || Math.abs(a.off) > within || Math.abs(b.off) > within) {
+    return null;
+  }
+  return { from: [a.x, a.y], to: [b.x, b.y] };
 }

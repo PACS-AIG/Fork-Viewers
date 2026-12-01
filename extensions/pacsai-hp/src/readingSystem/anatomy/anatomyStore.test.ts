@@ -3,7 +3,7 @@ import { gunzipSync, gzipSync } from 'zlib';
 import { RsRefused } from '../rsContract';
 import { RsHttpError } from '../rsClient';
 import { readAnatomy } from './anatomyContract';
-import type { Mat4 } from './anatomyGeometry';
+import type { Mat4, Vec3 } from './anatomyGeometry';
 import {
   AFFINE,
   CAVITIES,
@@ -463,6 +463,60 @@ describe('the anatomy layers’ state (RS-36)', () => {
     expect(store.skullPlaneFor(SERIES, null)).toBeNull();
     store.setMidline(true);
     expect(store.skullPlaneFor(SERIES, null)?.series).toBe(0);
+  });
+
+  it("keeps the study's measured lines apart from its anatomy: by series or frame of reference, and brings one into view by its entry", async () => {
+    const { store, navigations } = setup();
+    store.enter(STUDY);
+    await flush();
+    const line = {
+      key: 'F7',
+      label: '3 mm L',
+      ends: [
+        [2, 0, 13],
+        [0, 0, 13],
+      ] as [Vec3, Vec3],
+      seriesUID: SERIES,
+      frameOfReferenceUID: '2.25.1003',
+      sopInstanceUID: '2.25.1099',
+    };
+    const other = {
+      ...line,
+      key: 'M-1',
+      label: '2 mm R',
+      seriesUID: '2.25.2002',
+      frameOfReferenceUID: '2.25.2003',
+      sopInstanceUID: null,
+    };
+    const before = store.getSnapshot().revision;
+    store.setMeasuredLines([line, other]);
+    expect(store.getSnapshot().revision).toBe(before + 1);
+    // The same set again (the session sets it on every pane change): nothing to draw anew.
+    store.setMeasuredLines([{ ...line }, { ...other }]);
+    expect(store.getSnapshot().revision).toBe(before + 1);
+    expect(store.measuredLinesFor(SERIES, null).map(l => l.key)).toEqual(['F7']);
+    expect(store.measuredLinesFor('2.25.9999', '2.25.2003').map(l => l.key)).toEqual(['M-1']);
+    expect(store.measuredLinesFor('2.25.9999', null)).toEqual([]);
+    expect(store.showMeasuredLine('F7')).toBe(true);
+    expect(navigations[navigations.length - 1]).toEqual({
+      key: 'line:F7',
+      seriesUID: SERIES,
+      point: [1, 0, 13],
+      frameOfReferenceUID: '2.25.1003',
+      instance: '2.25.1099',
+    });
+    expect(store.showMeasuredLine('nope')).toBe(false);
+    expect(store.harnessState()).toMatchObject({
+      lines: [
+        { key: 'F7', label: '3 mm L' },
+        { key: 'M-1', label: '2 mm R' },
+      ],
+    });
+    // The anatomy's own reads leave them alone; the session's next set replaces them.
+    store.leave();
+    expect(store.measuredLinesFor(SERIES, null)).toHaveLength(1);
+    store.setMeasuredLines([]);
+    expect(store.measuredLinesFor(SERIES, null)).toEqual([]);
   });
 
   it("names a file for the study by the CT side's study ref, never by its UID", async () => {
