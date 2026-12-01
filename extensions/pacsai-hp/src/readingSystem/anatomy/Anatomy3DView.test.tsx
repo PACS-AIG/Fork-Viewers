@@ -500,50 +500,155 @@ describe("the Anatomy tab's 3D view (RS-36, contract 1.17)", () => {
     });
     expect(v.layout()).toBe('1x2');
 
-    // The cell's viewport, as OHIF's grid mounts it in a pane: the model, no Enlarge, never the pane's.
-    const paneEl = document.createElement('div');
-    document.body.append(paneEl);
+    // The cell's viewport, as OHIF's grid mounts it in a pane beside an image's: the model, never the pane's.
+    const page = document.createElement('div');
+    document.body.append(page);
     const paneSaw: string[] = [];
-    const root = createRoot(paneEl);
+    const root = createRoot(page);
     await act(async () => {
       root.render(
-        <div
-          onPointerDown={() => paneSaw.push('pointerdown')}
-          onClick={() => paneSaw.push('click')}
-          onDoubleClick={() => paneSaw.push('dblclick')}
-          onWheel={() => paneSaw.push('wheel')}
-        >
-          <Anatomy3DViewport />
+        <div data-cy="viewport-grid">
+          <div data-pane="image" />
+          <div
+            data-pane="cell"
+            onPointerDown={() => paneSaw.push('pointerdown')}
+            onClick={() => paneSaw.push('click')}
+            onDoubleClick={() => paneSaw.push('dblclick')}
+            onWheel={() => paneSaw.push('wheel')}
+          >
+            <div>
+              <div data-cy="viewport-pane">
+                <Anatomy3DViewport />
+              </div>
+            </div>
+          </div>
         </div>
       );
       await flush();
     });
-    const view = paneEl.querySelector('[data-rs-anatomy-3d="viewport"]') as HTMLElement;
+    const ohifGrid = page.querySelector('[data-cy="viewport-grid"]') as HTMLElement;
+    const imagePane = page.querySelector('[data-pane="image"]') as HTMLElement;
+    const cellPane = page.querySelector('[data-pane="cell"]') as HTMLElement;
+    const cellRoot = page.querySelector('[data-rs-anatomy-3d-cell]') as HTMLElement;
+    const view = page.querySelector('[data-rs-anatomy-3d="viewport"]') as HTMLElement;
     expect(view).not.toBeNull();
-    expect(view.querySelector('[data-rs-anatomy-3d-enlarge]')).toBeNull();
     expect(made.at(-1)?.meshes.size).toBe(3);
+    const scenes = made.length;
     expect(anatomy3dHarness()).toMatchObject({
       open: true,
+      enlarged: false,
       where: 'viewport',
       webgl: true,
       actors: 3,
     });
-    const inCell = paneEl.querySelector('[data-rs-anatomy-3d-view]') as HTMLElement;
+    const inCell = page.querySelector('[data-rs-anatomy-3d-view]') as HTMLElement;
     fireEvent.pointerDown(inCell);
     fireEvent.click(inCell);
-    fireEvent.doubleClick(inCell);
     fireEvent.wheel(inCell);
     expect(paneSaw).toEqual([]);
-    // Its x takes the cell out of the grid.
-    const x = view.querySelector('[data-rs-anatomy-3d-close]') as HTMLButtonElement;
-    expect(x.getAttribute('aria-label')).toBe('Take the 3D model out of the viewports');
+    const enlarge = view.querySelector('[data-rs-anatomy-3d-enlarge]') as HTMLButtonElement;
+    const foot = view.querySelector('.prs-3d-foot') as HTMLElement;
+    expect(enlarge.textContent).toBe('Enlarge');
+    expect(enlarge.title).toBe('Over the whole grid (or double-click the model)');
+    expect(foot.textContent).toBe(
+      'Drag to turn, scroll to zoom, double-click to enlarge. Display surfaces only: never for measuring.'
+    );
+    const state = () => ({
+      cell: cellRoot.getAttribute('data-rs-anatomy-3d-cell'),
+      pane: cellPane.hasAttribute('data-rs-anatomy-3d-enlarged'),
+      grid: ohifGrid.hasAttribute('data-rs-anatomy-3d-enlarged-grid'),
+      button: enlarge.textContent,
+    });
+    const small = { cell: '', pane: false, grid: false, button: 'Enlarge' };
+    const big = { cell: 'enlarged', pane: true, grid: true, button: 'Back to the grid' };
+    const dbl = async (el: HTMLElement) =>
+      act(async () => {
+        fireEvent.doubleClick(el);
+        await flush();
+      });
+    const click = async (el: HTMLElement) =>
+      act(async () => {
+        fireEvent.click(el);
+        await flush();
+      });
+
+    // A double click on the model lays the cell over the whole grid, as a 2D viewport's does, though not OHIF's
+    // one-up (the pane never hears of it): the same scene, its turn and zoom kept, and the keys on its button.
+    await dbl(inCell);
+    expect(state()).toEqual(big);
+    expect(paneSaw).toEqual([]);
+    expect(imagePane.hasAttribute('data-rs-anatomy-3d-enlarged')).toBe(false);
+    expect(made.length).toBe(scenes);
+    expect(made.at(-1)?.disposed).toBe(false);
+    expect(anatomy3dHarness()).toMatchObject({ enlarged: true, where: 'viewport', webgl: true });
+    expect(document.activeElement).toBe(enlarge);
+    expect(enlarge.title).toBe('Back to its place in the grid (or double-click the model)');
+    expect(foot.textContent).toBe(
+      'Drag to turn, scroll to zoom, double-click to go back. Display surfaces only: never for measuring.'
+    );
+    // A double click on the bar is not the model's.
+    await dbl(view.querySelector('[data-rs-anatomy-3d-status]') as HTMLElement);
+    expect(state()).toEqual(big);
+    // Esc lays it back, the keys on its button or on the page (a drag on the model leaves them there), and neither
+    // OHIF's keys nor the spotlight's hear of it.
+    const pageKeys: string[] = [];
+    const onKey = (e: KeyboardEvent) => pageKeys.push(e.key);
+    document.addEventListener('keydown', onKey);
+    const esc = async (el: Element) =>
+      act(async () => {
+        fireEvent.keyDown(el, { key: 'Escape' });
+        await flush();
+      });
+    await esc(enlarge);
+    expect(state()).toEqual(small);
+    await dbl(inCell);
+    await esc(document.body);
+    expect(state()).toEqual(small);
+    expect(pageKeys).toEqual([]);
+    // Not while the keys are in the report (a text field), a menu or a dialog: theirs.
+    await dbl(inCell);
+    const field = document.createElement('textarea');
+    document.body.append(field);
+    await esc(field);
+    expect(state()).toEqual(big);
+    expect(pageKeys).toEqual(['Escape']);
+    // Nor when another took it first (the Copilot's Esc closes the Copilot).
+    const first = (e: KeyboardEvent) => e.preventDefault();
+    window.addEventListener('keydown', first, true);
     await act(async () => {
-      fireEvent.click(x);
+      fireEvent.click(enlarge);
       await flush();
     });
+    await dbl(inCell);
+    expect(state()).toEqual(big);
+    await esc(document.body);
+    expect(state()).toEqual(big);
+    window.removeEventListener('keydown', first, true);
+    await esc(document.body);
+    expect(state()).toEqual(small);
+    document.removeEventListener('keydown', onKey);
+    // The button both ways; the double click back.
+    await click(enlarge);
+    expect(state()).toEqual(big);
+    await click(enlarge);
+    expect(state()).toEqual(small);
+    await dbl(inCell);
+    expect(state()).toEqual(big);
+    await dbl(inCell);
+    expect(state()).toEqual(small);
+    expect(made.length).toBe(scenes);
+
+    // Enlarged, its x takes the cell out of the grid; OHIF drops its pane, and the grid is as it was.
+    await dbl(inCell);
+    expect(state()).toEqual(big);
+    const x = view.querySelector('[data-rs-anatomy-3d-close]') as HTMLButtonElement;
+    expect(x.getAttribute('aria-label')).toBe('Take the 3D model out of the viewports');
+    await click(x);
     expect(v.layout()).toBe('1x1');
     expect(cell.harnessState()).toMatchObject({ shown: false, out: true });
     act(() => root.unmount());
+    expect(cellPane.hasAttribute('data-rs-anatomy-3d-enlarged')).toBe(false);
+    expect(ohifGrid.hasAttribute('data-rs-anatomy-3d-enlarged-grid')).toBe(false);
 
     // Switched off: the 3D button opens the model in the tab, as before.
     await act(async () => {

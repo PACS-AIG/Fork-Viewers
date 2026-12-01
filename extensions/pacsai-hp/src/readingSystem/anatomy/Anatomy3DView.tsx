@@ -12,7 +12,8 @@
  *     structure in the spotlight (selected, or pointed at in the table) stays
  *     solid, every other one fades to OTHERS_OPACITY.
  *   - Front view, Enlarge (over the images, beside the pane, so the toggles
- *     stay at hand) and close.
+ *     stay at hand; in the viewer's grid, over the whole grid, as a double
+ *     click on the model does: Anatomy3DViewport) and close.
  *
  * Display surfaces only: never a measurement, never in OHIF's segmentation
  * panel or a SEG.
@@ -244,9 +245,16 @@ export function Anatomy3DView({
             type="button"
             className="prs-btn"
             data-rs-anatomy-3d-enlarge=""
+            title={
+              inViewport
+                ? enlarged
+                  ? 'Back to its place in the grid (or double-click the model)'
+                  : 'Over the whole grid (or double-click the model)'
+                : undefined
+            }
             onClick={onEnlarge}
           >
-            {enlarged ? 'Back to the pane' : 'Enlarge'}
+            {enlarged ? (inViewport ? 'Back to the grid' : 'Back to the pane') : 'Enlarge'}
           </button>
         ) : null}
         {onClose ? (
@@ -267,7 +275,10 @@ export function Anatomy3DView({
         data-rs-anatomy-3d-view=""
       />
       <div className="prs-3d-foot">
-        Drag to turn, scroll to zoom. Display surfaces only: never for measuring.
+        {inViewport && onEnlarge
+          ? `Drag to turn, scroll to zoom, double-click to ${enlarged ? 'go back' : 'enlarge'}. `
+          : 'Drag to turn, scroll to zoom. '}
+        Display surfaces only: never for measuring.
       </div>
     </div>
   );
