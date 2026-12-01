@@ -66,6 +66,40 @@ export function resampledNote(s: AnatomySeriesView): string | null {
   );
 }
 
+const CHECK_WORDS: Record<string, string> = {
+  consistent: 'paired landmarks agree',
+  inconsistent: 'paired landmarks disagree',
+  unevaluable: 'paired landmarks could not be checked',
+};
+
+/**
+ * What a series view says of the skull's midline plane its frame carries: its
+ * quality where it is drawn (symmetry, how much of the skull's mirror image
+ * lies in the series, the pair check), or why it is not. Null without one.
+ */
+export function midlineNote(s: AnatomySeriesView): string | null {
+  const m = s.midline;
+  if (!m) {
+    return null;
+  }
+  if (!m.available) {
+    return `Midline not drawn: ${m.reason ?? 'no reason given'}.`;
+  }
+  const parts: string[] = [];
+  if (m.symmetry !== null) {
+    parts.push(`symmetry ${m.symmetry.toFixed(2)}`);
+  }
+  if (m.imagedFraction !== null) {
+    parts.push(`${Math.round(m.imagedFraction * 100)}% of the skull's mirror image in the series`);
+  }
+  let text = `Midline: the skull's plane, dashed on the images${parts.length ? ` (${parts.join(', ')})` : ''}.`;
+  if (m.check) {
+    const words = CHECK_WORDS[m.check.status] ?? `pair check ${m.check.status}`;
+    text += ` ${words[0].toUpperCase()}${words.slice(1)}${m.check.reason ? `: ${m.check.reason}` : ''}.`;
+  }
+  return text;
+}
+
 /** Whether a series has a 3D view: a surfaces file to read, or a description of one that could not be read. */
 export function surfacesOffered(s: AnatomySeriesView): boolean {
   return s.tasks.some(t => t.surfaces.status !== 'none' && t.surfaces.status !== 'withheld');
@@ -611,6 +645,21 @@ export function AnatomyTab({
             </button>
           ))}
         </div>
+        {snap.series.some(s => s.midline?.available) ? (
+          <label title="The skull's midline plane, dashed where it cuts each view of its series">
+            <input
+              type="checkbox"
+              checked={settings.midline}
+              data-rs-anatomy-midline=""
+              onChange={e => store.setMidline(e.target.checked)}
+            />
+            <span
+              className="prs-midline-key"
+              aria-hidden="true"
+            />
+            Midline
+          </label>
+        ) : null}
         {picked ? (
           <button
             type="button"
@@ -680,6 +729,14 @@ export function AnatomyTab({
               data-rs-anatomy-resampled=""
             >
               {resampledNote(s)}
+            </div>
+          ) : null}
+          {midlineNote(s) ? (
+            <div
+              className="prs-anatomy-midline"
+              data-rs-anatomy-midline-note=""
+            >
+              {midlineNote(s)}
             </div>
           ) : null}
           {shown3d?.series === s.index ? (

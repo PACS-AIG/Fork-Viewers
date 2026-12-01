@@ -37,10 +37,17 @@
  * every one of these is optional, and one that is malformed is left out
  * rather than refusing the series.
  *
+ * Each series' patient frame (D-288) carries, on a head or face protocol, the
+ * skull's mid-sagittal plane: a point and a unit normal to the patient's left,
+ * in DICOM patient (LPS) mm, the viewer's world, never through the grid's RAS
+ * affine. The pane draws it only when its source is the skull and it is
+ * available; an unavailable one keeps its reason, and the spine's trace a body
+ * protocol publishes under the same key is no plane (`midline` null).
+ *
  * Pure: no window, React or OHIF here.
  */
 import { checkDocument, type RsEnvelope, type RsMode } from '../rsContract';
-import { det3, type Mat4 } from './anatomyGeometry';
+import { det3, type Mat4, type Vec3 } from './anatomyGeometry';
 import {
   readSurfaceIndex,
   readSurfaces,
@@ -305,10 +312,38 @@ export interface RsAnatomyGrid {
   affineRAS: Mat4;
 }
 
+/** The pair check on a skull plane: whether paired landmarks agree with it (consistent, inconsistent, unevaluable). */
+export interface RsMidlineCheck {
+  status: string;
+  reason: string | null;
+}
+
+/**
+ * The skull's mid-sagittal plane on one series (frame.midline, source "skull").
+ * Drawn only when available, with its point and unit normal (to the patient's
+ * left, LPS mm); unavailable, it says why and draws nothing.
+ */
+export interface RsSkullMidline {
+  available: boolean;
+  point: Vec3 | null;
+  normal: Vec3 | null;
+  /** Why there is no plane to draw, as the document says (unavailable only). */
+  reason: string | null;
+  /** The plane's symmetry index, 0 to 1. */
+  symmetry: number | null;
+  /** How much of the skull's mirror image lies in the series, 0 to 1. */
+  imagedFraction: number | null;
+  /** How much skull the series shows, mL. */
+  skullMl: number | null;
+  check: RsMidlineCheck | null;
+}
+
 export interface RsAnatomySeries {
   seriesKey: string;
   seriesUID: string;
   frameOfReferenceUID: string | null;
+  /** The skull's plane from the series' frame, or null (none, the spine's trace, or malformed). */
+  midline: RsSkullMidline | null;
   grid: RsAnatomyGrid | null;
   labelmaps: RsAnatomyLabelmap[];
   /** Why the series has no labelmaps, as the document says. */
@@ -502,6 +537,54 @@ function readUnnamed(v: unknown): number {
   return 0;
 }
 
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const finiteOrNull = (v: unknown): number | null => (finite(v) ? v : null);
+const textOrNull = (v: unknown): string | null =>
+  typeof v === 'string' && v.trim() ? v.trim() : null;
+
+function readVec3(v: unknown): Vec3 | null {
+  return Array.isArray(v) && v.length === 3 && v.every(finite) ? [v[0], v[1], v[2]] : null;
+}
+
+/**
+ * The skull's plane from a series' frame (D-288), or null: no frame or
+ * midline, another source (the spine's trace), or a malformed entry (an
+ * available plane without a point and a normal of length). Never throws.
+ */
+export function readSkullMidline(frame: unknown): RsSkullMidline | null {
+  const m = isObject(frame) ? frame.midline : undefined;
+  if (!isObject(m) || m.source !== 'skull' || typeof m.available !== 'boolean') {
+    return null;
+  }
+  const check =
+    isObject(m.check) && typeof m.check.status === 'string' && m.check.status.trim()
+      ? { status: m.check.status.trim(), reason: textOrNull(m.check.reason) }
+      : null;
+  const quality = {
+    symmetry: finiteOrNull(m.symmetry),
+    imagedFraction: finiteOrNull(m.imaged_fraction),
+    skullMl: finiteOrNull(m.skull_ml),
+    check,
+  };
+  if (!m.available) {
+    return {
+      available: false,
+      point: null,
+      normal: null,
+      reason: textOrNull(m.reason) ?? 'no reason given',
+      ...quality,
+    };
+  }
+  const point = readVec3(m.point);
+  const raw = readVec3(m.normal);
+  const length = raw ? Math.hypot(raw[0], raw[1], raw[2]) : 0;
+  if (!point || !raw || length < 1e-6) {
+    return null;
+  }
+  const normal: Vec3 = [raw[0] / length, raw[1] / length, raw[2] / length];
+  return { available: true, point, normal, reason: null, ...quality };
+}
+
 function readSeries(v: unknown): RsAnatomySeries | null {
   if (!isObject(v)) {
     return null;
@@ -514,6 +597,7 @@ function readSeries(v: unknown): RsAnatomySeries | null {
       typeof v.frameOfReferenceUID === 'string' && UID.test(v.frameOfReferenceUID)
         ? v.frameOfReferenceUID
         : null,
+    midline: readSkullMidline(v.frame),
     grid: null,
     labelmaps: [],
     withheld:

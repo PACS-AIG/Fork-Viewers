@@ -36,6 +36,12 @@
  *     not when something else closes on it first).
  *     None of it is an annotation: nothing reaches the measurements, an SR
  *     or the report.
+ *   - The skull's midline (the reading system's D-288 plane, on a head or
+ *     face series): dashed where the plane cuts the view, clipped to the
+ *     image, on every view of its series or another series of its frame of
+ *     reference (anatomyGuides), redrawn with the camera; none on a view
+ *     within PARALLEL_DEG of the plane. Its own switch, apart from the
+ *     labels'. Not an annotation either.
  *
  * Cornerstone comes in as an argument (the extension hands it over at its
  * registration), so the pane's modules load without it.
@@ -49,6 +55,7 @@ import {
 } from './anatomyGeometry';
 import type { Rgb } from './anatomyColors';
 import { deepestPoint, placeCallout, type CalloutSide, type Rect } from './anatomyFocus';
+import { gridBounds, imageBounds, planeOnView, type Bound, type ViewPlane } from './anatomyGuides';
 import { relatedVerdict, seriesFacts, type RelatedVerdict } from './anatomyRelated';
 import { renderLabels, type RenderOutput } from './anatomyRender';
 import {
@@ -116,6 +123,13 @@ interface CsViewport {
   getCurrentImageIdIndex?: () => number;
 }
 
+/** The skull's midline on a view as last drawn: its cut (canvas px), or why there is none. */
+interface MidlineDrawn {
+  state: 'line' | 'parallel' | 'off';
+  from?: [number, number];
+  to?: [number, number];
+}
+
 interface Attached {
   element: HTMLElement;
   host: HTMLElement;
@@ -144,6 +158,13 @@ interface Attached {
   ring: SVGCircleElement;
   /** The highlighted structure's name. */
   name: HTMLDivElement;
+  /** Over the labels, under the name's marks: the skull's midline (a dark halo under its dashes). */
+  guides: SVGSVGElement;
+  midHalo: SVGLineElement;
+  midLine: SVGLineElement;
+  /** The midline as last drawn here (null: no plane for this view). */
+  midline: MidlineDrawn | null;
+  midKey: string;
   /** The name as last placed (null: none shown). */
   callout: { key: string; side: CalloutSide; anchor: [number, number]; box: Rect } | null;
   /** A click's landing still to come here: its structure and the stack image it went to (null: a camera move). */
@@ -163,6 +184,10 @@ const LAYER_ATTR = 'data-pacsai-anatomy-layer';
 const TIP_ATTR = 'data-pacsai-anatomy-tip';
 const MARKS_ATTR = 'data-pacsai-anatomy-marks';
 const NAME_ATTR = 'data-pacsai-anatomy-name';
+const GUIDES_ATTR = 'data-pacsai-anatomy-guides';
+/** The midline's dashes: the brief's plane colour on a dark image, over a dark halo. */
+export const MIDLINE_COLOR = '#4CC0C9';
+const MIDLINE_DASH = '7 5';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 /** How long after a click a view may still land and show the ring, ms. */
 export const LANDING_WAIT_MS = 15000;
@@ -249,6 +274,23 @@ function seriesOfImage(
   }
 }
 
+function frameOfImage(
+  metaData: CornerstoneApi['metaData'],
+  imageId: string | undefined
+): string | null {
+  if (!imageId) {
+    return null;
+  }
+  try {
+    const m = metaData.get('imagePlaneModule', imageId) as
+      | { frameOfReferenceUID?: string }
+      | undefined;
+    return typeof m?.frameOfReferenceUID === 'string' ? m.frameOfReferenceUID : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 /** The image planes of a series among these images, or null while any is not known yet. */
 function planesOf(
   metaData: CornerstoneApi['metaData'],
@@ -323,6 +365,7 @@ export function createAnatomyOverlay({
     hangs: 0,
     scans: 0,
     pulses: 0,
+    midlines: 0,
   };
   const now = (): number => {
     try {
@@ -721,6 +764,101 @@ export function createAnatomyOverlay({
 
   function draw(a: Attached) {
     a.queued = false;
+    drawLabels(a);
+    drawMidline(a);
+  }
+
+  /**
+   * The skull's midline on this view: where its plane cuts the view's plane,
+   * clipped to the canvas and to the image (a stack's image, else its series'
+   * grid), dashed; or nothing, with why, for the harness.
+   */
+  function drawMidline(a: Attached) {
+    const none = (state: MidlineDrawn | null) => {
+      a.midline = state;
+      a.midKey = '';
+      if (a.guides.style.display !== 'none') {
+        a.guides.style.display = 'none';
+      }
+    };
+    const vp = viewportOf(a.element);
+    const W = Math.round(a.host.clientWidth);
+    const H = Math.round(a.host.clientHeight);
+    if (!vp || W < 2 || H < 2) {
+      return none(null);
+    }
+    let current: string | undefined;
+    try {
+      current = vp.getCurrentImageId?.() ?? vp.getImageIds?.()[0];
+    } catch (_) {
+      return none(null);
+    }
+    const shownUID = seriesOf(current);
+    const plane = shownUID ? store.skullPlaneFor(shownUID, frameOfImage(metaData, current)) : null;
+    if (!plane) {
+      return none(null);
+    }
+    let p00, p10, p01;
+    try {
+      p00 = vp.canvasToWorld([0.5, 0.5]);
+      p10 = vp.canvasToWorld([1.5, 0.5]);
+      p01 = vp.canvasToWorld([0.5, 1.5]);
+    } catch (_) {
+      return none(null);
+    }
+    if (!isPoint(p00) || !isPoint(p10) || !isPoint(p01)) {
+      return none(null);
+    }
+    const stack = typeof vp.setImageIdIndex === 'function';
+    // A stack's camera is on its image only once the image is drawn (as for the labels).
+    if (stack && !onImagePlane(p00, current)) {
+      return none(null);
+    }
+    const shift = cpuPixelShift(metaData, vp.useCPURendering, current);
+    const o: Vec3 = [p00[0], p00[1], p00[2]];
+    const view: ViewPlane = {
+      origin: sub(o, shift),
+      stepX: sub([p10[0], p10[1], p10[2]], o),
+      stepY: sub([p01[0], p01[1], p01[2]], o),
+      width: W,
+      height: H,
+    };
+    let bounds: Bound[] = [];
+    const image = stack ? planeOf(current) : null;
+    if (image?.rows && image.columns && image.rowSpacing && image.columnSpacing) {
+      bounds = imageBounds({
+        origin: image.o,
+        rowCosines: image.r,
+        columnCosines: image.c,
+        rows: image.rows,
+        columns: image.columns,
+        rowSpacing: image.rowSpacing,
+        columnSpacing: image.columnSpacing,
+      });
+    } else if (!stack && plane.indexFromLps && plane.shape) {
+      bounds = gridBounds(plane.indexFromLps, plane.shape);
+    }
+    const cut = planeOnView(view, plane, bounds);
+    if (cut.kind !== 'line') {
+      return none({ state: cut.kind });
+    }
+    const ends = [cut.from[0], cut.from[1], cut.to[0], cut.to[1]].map(v => v.toFixed(1));
+    const key = ends.join(',');
+    if (key !== a.midKey) {
+      for (const line of [a.midHalo, a.midLine]) {
+        line.setAttribute('x1', ends[0]);
+        line.setAttribute('y1', ends[1]);
+        line.setAttribute('x2', ends[2]);
+        line.setAttribute('y2', ends[3]);
+      }
+      a.midKey = key;
+      counts.midlines++;
+    }
+    a.guides.style.display = 'block';
+    a.midline = { state: 'line', from: cut.from, to: cut.to };
+  }
+
+  function drawLabels(a: Attached) {
     const W = Math.round(a.host.clientWidth);
     const H = Math.round(a.host.clientHeight);
     if (a.canvas.width !== W || a.canvas.height !== H) {
@@ -1014,7 +1152,31 @@ export function createAnatomyOverlay({
     ring.setAttribute('stroke-width', '2.5');
     ring.style.display = 'none';
     marks.append(leader, dot, ring);
-    canvas.after(marks);
+    const guides = doc.createElementNS(SVG_NS, 'svg') as SVGSVGElement;
+    guides.setAttribute(GUIDES_ATTR, '');
+    guides.setAttribute('aria-hidden', 'true');
+    Object.assign(guides.style, {
+      position: 'absolute',
+      left: '0',
+      top: '0',
+      width: '100%',
+      height: '100%',
+      display: 'none',
+      overflow: 'hidden',
+      pointerEvents: 'none',
+    });
+    const midHalo = doc.createElementNS(SVG_NS, 'line') as SVGLineElement;
+    midHalo.setAttribute('stroke', 'rgba(0, 0, 0, 0.6)');
+    midHalo.setAttribute('stroke-width', '3.5');
+    midHalo.setAttribute('stroke-dasharray', MIDLINE_DASH);
+    const midLine = doc.createElementNS(SVG_NS, 'line') as SVGLineElement;
+    midLine.setAttribute('data-pacsai-midline', '');
+    midLine.setAttribute('stroke', MIDLINE_COLOR);
+    midLine.setAttribute('stroke-width', '1.5');
+    midLine.setAttribute('stroke-dasharray', MIDLINE_DASH);
+    guides.append(midHalo, midLine);
+    canvas.after(guides);
+    guides.after(marks);
     const name = doc.createElement('div');
     name.setAttribute(NAME_ATTR, '');
     Object.assign(name.style, {
@@ -1052,6 +1214,11 @@ export function createAnatomyOverlay({
       dot,
       ring,
       name,
+      guides,
+      midHalo,
+      midLine,
+      midline: null,
+      midKey: '',
       callout: null,
       landing: null,
       pulse: null,
@@ -1106,6 +1273,7 @@ export function createAnatomyOverlay({
       stopPulse(a);
       canvas.remove();
       tip.remove();
+      guides.remove();
       marks.remove();
       name.remove();
     };
@@ -1393,6 +1561,17 @@ export function createAnatomyOverlay({
               }
             : null,
           pulsing: a.pulse !== null,
+          midline: a.midline
+            ? {
+                state: a.midline.state,
+                ...(a.midline.from && a.midline.to
+                  ? {
+                      from: a.midline.from.map(x => Math.round(x * 10) / 10),
+                      to: a.midline.to.map(x => Math.round(x * 10) / 10),
+                    }
+                  : {}),
+              }
+            : null,
         })),
         related,
         notRelated,

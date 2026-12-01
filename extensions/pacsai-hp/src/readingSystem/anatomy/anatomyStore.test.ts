@@ -404,6 +404,67 @@ describe('the anatomy layers’ state (RS-36)', () => {
     expect(store.harnessState()).toMatchObject({ eligible: 2, radiomics: 0 });
   });
 
+  it("hands the overlay a series' skull plane for its own views and its frame of reference's, while the midline is on", async () => {
+    const plane = (point: number[], over: Record<string, unknown> = {}) => ({
+      source: 'skull',
+      available: true,
+      point,
+      normal: [1, 0, 0],
+      symmetry: 0.9,
+      imaged_fraction: 1,
+      ...over,
+    });
+    const { store } = setup({
+      mutate: raw => {
+        const first = raw.series[0] as Record<string, unknown>;
+        first.frame = { midline: plane([1, 2, 3]) };
+        // A second series with no labelmaps: its own plane, another frame of reference.
+        raw.series.push({
+          seriesKey: 'CT#2',
+          seriesUID: '2.25.1020',
+          frameOfReferenceUID: '2.25.1021',
+          grid: first.grid,
+          frame: { midline: plane([7, 8, 9]) },
+          labelmaps: [],
+        } as never);
+        // A third whose plane is unavailable.
+        raw.series.push({
+          seriesKey: 'CT#3',
+          seriesUID: '2.25.1030',
+          frameOfReferenceUID: '2.25.1031',
+          frame: { midline: plane([0, 0, 0], { available: false, reason: 'too little skull' }) },
+          labelmaps: [],
+        } as never);
+      },
+    });
+    store.enter(STUDY);
+    await flush();
+    const snap = store.getSnapshot();
+    expect(snap.series.map(s => s.midline?.available ?? null)).toEqual([true, true, false]);
+    // Its own series, and another series of its frame of reference.
+    const own = store.skullPlaneFor(SERIES, null)!;
+    expect([own.series, own.point, own.normal, own.shape]).toEqual([
+      0,
+      [1, 2, 3],
+      [1, 0, 0],
+      [5, 6, 8],
+    ]);
+    expect(own.indexFromLps).not.toBeNull();
+    expect(store.skullPlaneFor('2.25.9999', '2.25.1003')?.series).toBe(0);
+    // A series' own plane first, whatever its frame; nothing for another frame, or none named.
+    expect(store.skullPlaneFor('2.25.1020', '2.25.1003')?.point).toEqual([7, 8, 9]);
+    expect(store.skullPlaneFor('2.25.9999', '2.25.7777')).toBeNull();
+    expect(store.skullPlaneFor('2.25.9999', null)).toBeNull();
+    // An unavailable plane draws nothing.
+    expect(store.skullPlaneFor('2.25.1030', '2.25.1031')).toBeNull();
+    // Off: nothing anywhere; on again: as before.
+    store.setMidline(false);
+    expect(store.getSnapshot().settings.midline).toBe(false);
+    expect(store.skullPlaneFor(SERIES, null)).toBeNull();
+    store.setMidline(true);
+    expect(store.skullPlaneFor(SERIES, null)?.series).toBe(0);
+  });
+
   it("names a file for the study by the CT side's study ref, never by its UID", async () => {
     const { store } = setup();
     await expect(store.studyFileRef()).resolves.toBeNull();
@@ -414,30 +475,44 @@ describe('the anatomy layers’ state (RS-36)', () => {
     expect(name).not.toContain(STUDY);
   });
 
-  it("keeps the reader's settings in the browser: on or off, opacity (10 to 100 %), fill or outline", async () => {
+  it("keeps the reader's settings in the browser: on or off, opacity (10 to 100 %), fill or outline, the midline", async () => {
+    // Settings kept before the midline existed: it is on.
     const storage = { value: JSON.stringify({ enabled: false, opacity: 0.6, style: 'outline' }) };
     const { store } = setup({ storage });
     expect(store.getSnapshot().settings).toEqual({
       enabled: false,
       opacity: 0.6,
       style: 'outline',
+      midline: true,
     });
     store.setEnabled(true);
     store.setOpacity(2);
     store.setStyle('fill');
-    expect(JSON.parse(storage.value!)).toEqual({ enabled: true, opacity: 1, style: 'fill' });
+    store.setMidline(false);
+    expect(JSON.parse(storage.value!)).toEqual({
+      enabled: true,
+      opacity: 1,
+      style: 'fill',
+      midline: false,
+    });
     store.setOpacity(0);
     expect(store.getSnapshot().settings.opacity).toBe(0.1);
-    expect(readSettings('not json')).toEqual({ enabled: true, opacity: 0.35, style: 'fill' });
-    expect(readSettings(JSON.stringify({ opacity: 'x', style: 'glow' }))).toEqual({
+    expect(readSettings('not json')).toEqual({
       enabled: true,
       opacity: 0.35,
       style: 'fill',
+      midline: true,
     });
-    const fill = alphasFor({ enabled: true, opacity: 0.35, style: 'fill' });
+    expect(readSettings(JSON.stringify({ opacity: 'x', style: 'glow', midline: 'yes' }))).toEqual({
+      enabled: true,
+      opacity: 0.35,
+      style: 'fill',
+      midline: true,
+    });
+    const fill = alphasFor({ enabled: true, opacity: 0.35, style: 'fill', midline: true });
     expect(fill.fill).toBeCloseTo(0.35, 9);
     expect(fill.edge).toBeCloseTo(0.7, 9);
-    const outline = alphasFor({ enabled: true, opacity: 0.35, style: 'outline' });
+    const outline = alphasFor({ enabled: true, opacity: 0.35, style: 'outline', midline: true });
     expect(outline.fill).toBe(0);
     expect(outline.edge).toBeCloseTo(0.8, 9);
   });

@@ -138,6 +138,8 @@ const CSS = `
 .prs-refine-key { display: inline-block; width: 10px; height: 2px; margin: 0 4px 3px 0; vertical-align: middle; }
 .prs-refine-bar .prs-btn { padding: 1px 8px; font: 12px/16px system-ui, -apple-system, "Segoe UI", sans-serif; }
 .prs-anatomy-resampled { margin: 0 0 6px; font-size: 11px; line-height: 15px; color: #7F8EA0; }
+.prs-anatomy-midline { margin: 0 0 6px; font-size: 11px; line-height: 15px; color: #7F8EA0; }
+.prs-midline-key { display: inline-block; width: 16px; height: 0; border-top: 2px dashed #4CC0C9; vertical-align: middle; }
 .prs-anatomy-task { margin: 4px 0 8px; }
 .prs-anatomy-task header { display: flex; align-items: center; gap: 6px; }
 .prs-anatomy-task header label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
@@ -231,7 +233,7 @@ const NO_ANATOMY: AnatomySnapshot = {
   reason: null,
   series: [],
   structures: {},
-  settings: { enabled: false, opacity: 0.35, style: 'fill' },
+  settings: { enabled: false, opacity: 0.35, style: 'fill', midline: false },
   selected: null,
   hovered: null,
   notes: [],
