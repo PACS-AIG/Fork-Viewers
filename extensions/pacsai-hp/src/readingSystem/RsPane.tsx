@@ -136,6 +136,9 @@ const CSS = `
 .prs-3d-cell .prs-3d { flex: 1 1 auto; min-height: 0; margin: 0; border: 0; border-radius: 0; }
 .prs-3d-cell .prs-3d-view { flex: 1 1 auto; height: auto; }
 .prs-3d-cell-empty { display: flex; align-items: center; justify-content: center; height: 100%; padding: 12px; color: #7F8EA0; text-align: center; }
+/* The grid's 3D cell enlarged (Anatomy3DViewport): its pane laid over the whole grid where OHIF puts a one-up pane, the other panes hidden under it; OHIF's layout itself untouched. */
+[data-cy="viewport-grid"] > [data-rs-anatomy-3d-enlarged] { top: 0.2% !important; left: 0.2% !important; width: 99.7% !important; height: 99.7% !important; z-index: 5; }
+[data-rs-anatomy-3d-enlarged-grid] > :not([data-rs-anatomy-3d-enlarged]) { visibility: hidden; }
 .prs-refine-bar { position: absolute; left: 50%; top: 30px; transform: translateX(-50%); z-index: 20; pointer-events: auto; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 20px); padding: 6px 10px; border: 1px solid #2B3A4D; border-radius: 8px; background: rgba(10, 17, 27, 0.92); color: #E8EEF5; font: 12px/16px system-ui, -apple-system, "Segoe UI", sans-serif; }
 .prs-refine-bar[data-level="warn"] { border-color: #C9A227; }
 .prs-refine-bar[data-level="error"] { border-color: #E06C75; }

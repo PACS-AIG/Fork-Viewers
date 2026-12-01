@@ -590,6 +590,48 @@ const halves = async (page: Page, el: Locator) => {
   const h = await drawnHalves(page, el);
   return { left: h.left > MANY, right: h.right > MANY };
 };
+/**
+ * How wide the drawn model is (as drawnHalves counts drawn pixels), in its
+ * element's screenshot: across the middle rows (the bar's and the foot's
+ * borders may show in the outermost rows, the page's notices at the bottom),
+ * two columns in from each side (the viewport pane's border).
+ */
+async function drawnWidth(page: Page, el: Locator): Promise<number> {
+  const png = (await el.screenshot()).toString('base64');
+  return page.evaluate(async b64 => {
+    const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const c = document.createElement('canvas');
+    c.width = bitmap.width;
+    c.height = bitmap.height;
+    const ctx = c.getContext('2d')!;
+    ctx.drawImage(bitmap, 0, 0);
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let left = -1;
+    let right = -1;
+    for (let y = Math.floor(c.height * 0.2); y < Math.ceil(c.height * 0.8); y++) {
+      for (let x = 2; x < c.width - 2; x++) {
+        const q = (y * c.width + x) * 4;
+        if (Math.abs(d[q] - 10) + Math.abs(d[q + 1] - 17) + Math.abs(d[q + 2] - 27) > 40) {
+          left = left < 0 || x < left ? x : left;
+          right = x > right ? x : right;
+        }
+      }
+    }
+    return left < 0 ? 0 : right - left + 1;
+  }, png);
+}
+/** Two element boxes (Playwright's) the same within a few pixels. */
+type Rect = { x: number; y: number; width: number; height: number } | null;
+const near = (a: Rect, b: Rect, px: number): boolean =>
+  Boolean(
+    a &&
+      b &&
+      Math.abs(a.x - b.x) <= px &&
+      Math.abs(a.y - b.y) <= px &&
+      Math.abs(a.width - b.width) <= 2 * px &&
+      Math.abs(a.height - b.height) <= 2 * px
+  );
 
 /**
  * The drawn label lies on its block: their centres within a pixel and a bit,
@@ -1099,7 +1141,6 @@ export function defineAnatomyGridTest(): void {
     await expect(cell.locator('[data-rs-anatomy-3d-status]')).toHaveText(
       '3 structures, 36 triangles'
     );
-    await expect(cell.locator('[data-rs-anatomy-3d-enlarge]')).toHaveCount(0);
     // From the front in the cell: the liver on the left, the kidney on the right.
     await expect
       .poll(() => halves(page, cell.locator('[data-rs-anatomy-3d-view]')))
@@ -1108,11 +1149,67 @@ export function defineAnatomyGridTest(): void {
     expect(await drawnEdges(page, cell.locator('[data-rs-anatomy-3d-view] canvas'))).toBe(0);
     // The image keeps its labels beside it.
     const cellBox = await cell.boundingBox();
-    const layerBox = await page.locator('canvas[data-pacsai-anatomy-layer]').first().boundingBox();
+    const layer = page.locator('canvas[data-pacsai-anatomy-layer]').first();
+    const layerBox = await layer.boundingBox();
     expect(layerBox!.x + layerBox!.width).toBeLessThanOrEqual(cellBox!.x + 1);
     if (process.env.RS_E2E_SHOTS) {
       await page.screenshot({ path: path.join(__dirname, 'test-results', 'anatomy-3d-grid.png') });
     }
+
+    // Enlarged as a 2D viewport is (WeiWei, 2 Dec 2026): a double click on the model lays the cell over the
+    // whole grid, in place (OHIF's layout and panes as they were, the image hidden under it), the model refitted
+    // to the new shape, larger (the cell beside one image is already as tall as the grid); a double click, Esc
+    // or the button lays it back as it was.
+    const model = cell.locator('[data-rs-anatomy-3d-view]');
+    const enlarge = cell.locator('[data-rs-anatomy-3d-enlarge]');
+    const gridBox = await page.locator('[data-cy="viewport-grid"]').boundingBox();
+    const smallWidth = await drawnWidth(page, model);
+    expect(smallWidth).toBeGreaterThan(20);
+    await expect(enlarge).toHaveText('Enlarge');
+    await model.dblclick();
+    await expect(cell).toHaveAttribute('data-rs-anatomy-3d-cell', 'enlarged');
+    // The pane's borders and OHIF's 0.2 % margins aside.
+    await expect.poll(async () => near(await cell.boundingBox(), gridBox, 8)).toBe(true);
+    await expect(layer).toBeHidden();
+    await expect.poll(grid).toMatchObject({ shown: true, layout: '1x2', panes: 2, cellPane: 1 });
+    await expect.poll(view3d).toMatchObject({
+      where: 'viewport',
+      enlarged: true,
+      webgl: true,
+      actors: 3,
+      visibleActors: 2,
+    });
+    await expect(enlarge).toHaveText('Back to the grid');
+    await expect(enlarge).toBeFocused();
+    await expect.poll(() => drawnWidth(page, model)).toBeGreaterThan(smallWidth * 1.4);
+    console.log(
+      `[rs-3d-enlarge] the model ${smallWidth} px wide in the cell, ${await drawnWidth(page, model)} px enlarged`
+    );
+    await expect.poll(() => halves(page, model)).toEqual({ left: true, right: true });
+    expect(await drawnEdges(page, model.locator('canvas'))).toBe(0);
+    if (process.env.RS_E2E_SHOTS) {
+      await page.screenshot({
+        path: path.join(__dirname, 'test-results', 'anatomy-3d-grid-enlarged.png'),
+      });
+    }
+    // A double click on its bar is not the model's.
+    await cell.locator('[data-rs-anatomy-3d-status]').dblclick();
+    await expect(cell).toHaveAttribute('data-rs-anatomy-3d-cell', 'enlarged');
+    // Esc (the keys on its button) lays it back: the cell, the image and the model as they were.
+    await page.keyboard.press('Escape');
+    await expect(cell).toHaveAttribute('data-rs-anatomy-3d-cell', '');
+    await expect.poll(async () => near(await cell.boundingBox(), cellBox, 1)).toBe(true);
+    await expect(layer).toBeVisible();
+    await expect
+      .poll(async () => Math.abs((await drawnWidth(page, model)) - smallWidth))
+      .toBeLessThanOrEqual(Math.max(3, Math.round(smallWidth * 0.03)));
+    // The button, and the double click back.
+    await enlarge.click();
+    await expect(cell).toHaveAttribute('data-rs-anatomy-3d-cell', 'enlarged');
+    await expect(layer).toBeHidden();
+    await model.dblclick();
+    await expect(cell).toHaveAttribute('data-rs-anatomy-3d-cell', '');
+    await expect(layer).toBeVisible();
 
     // The tab's 3D button works the cell: out (the protocol's 1x1 back), and in again.
     const open3d = pane(page).locator('[data-rs-anatomy-3d-open="0"]');
@@ -1124,11 +1221,18 @@ export function defineAnatomyGridTest(): void {
     await expect(pane(page).locator('[data-rs-anatomy-3d]')).toHaveCount(0);
     await open3d.click();
     await expect.poll(grid).toMatchObject({ shown: true, out: false, layout: '1x2' });
-    // The cell's x takes it out too.
+    // The cell's x takes it out too, enlarged or not: the grid shows its image again.
+    await model.dblclick();
+    await expect(cell).toHaveAttribute('data-rs-anatomy-3d-cell', 'enlarged');
     await cell.locator('[data-rs-anatomy-3d-close]').click();
     await expect.poll(grid).toMatchObject({ shown: false, layout: '1x1' });
+    await expect(
+      page.locator('[data-rs-anatomy-3d-enlarged], [data-rs-anatomy-3d-enlarged-grid]')
+    ).toHaveCount(0);
+    await expect(layer).toBeVisible();
     await open3d.click();
     await expect.poll(grid).toMatchObject({ shown: true, layout: '1x2' });
+    await expect(cell).toHaveAttribute('data-rs-anatomy-3d-cell', '');
 
     // The gear menu's switch: off, the cell goes and the 3D button opens the model in the tab.
     const off = await gearMenuItem(page, /^3D anatomy in the viewports: On$/);

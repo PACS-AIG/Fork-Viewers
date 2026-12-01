@@ -19,6 +19,7 @@ import vtkMapper from '@kitware/vtk.js/Rendering/Core/Mapper';
 import vtkPolyData from '@kitware/vtk.js/Common/DataModel/PolyData';
 import vtkCellArray from '@kitware/vtk.js/Common/Core/CellArray';
 import vtkPolyDataNormals from '@kitware/vtk.js/Filters/Core/PolyDataNormals';
+import { frontZoom, refitZoom, type ViewShape } from './anatomy3dFit';
 import type { Rgb } from './anatomyColors';
 import { vtkPolys } from './anatomySurfaces';
 import { webglAvailable } from './webgl';
@@ -43,7 +44,7 @@ export interface SurfaceScene {
   setLooks(looks: SceneLook[]): void;
   /** Back to the front view, fitting what is shown. */
   resetView(): void;
-  /** Fit the render window to its container again. */
+  /** Fit the render window to its container again, and the camera to its shape (the reader's turn and zoom kept). */
   resize(): void;
   dispose(): void;
   stats(): { actors: number; visibleActors: number; triangles: number; visibleTriangles: number };
@@ -80,6 +81,12 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
     { actor: ReturnType<typeof vtkActor.newInstance>; triangles: number }
   >();
   let viewed = false;
+  // The shape the camera was last fitted to (the front view's, then each resize's).
+  let fitted: ViewShape | null = null;
+  const shapeNow = (): ViewShape => ({
+    width: container.clientWidth,
+    height: container.clientHeight,
+  });
 
   const frontView = () => {
     const camera = renderer.getActiveCamera();
@@ -91,11 +98,12 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
     renderer.resetCamera();
     // resetCamera fits what is shown in the view's height: in a view narrower than it is tall (a
     // cell of the viewer's grid), the angle widens so that its sides fit too.
-    const w = container.clientWidth;
-    const h = container.clientHeight;
-    if (w > 0 && h > 0 && w < h) {
-      camera.zoom(w / h);
+    const shape = shapeNow();
+    const zoom = frontZoom(shape);
+    if (zoom !== 1) {
+      camera.zoom(zoom);
     }
+    fitted = shape.width > 0 && shape.height > 0 ? shape : null;
     renderer.resetCameraClippingRange();
   };
 
@@ -154,6 +162,19 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
     },
     resize() {
       grw.resize();
+      // A new shape (the grid's cell enlarged and back, the window): the camera refits it, the reader's turn
+      // and zoom kept (anatomy3dFit).
+      const shape = shapeNow();
+      if (!viewed || !(shape.width > 0 && shape.height > 0)) {
+        return;
+      }
+      const zoom = fitted ? refitZoom(fitted, shape) : 1;
+      fitted = shape;
+      if (zoom !== 1) {
+        renderer.getActiveCamera().zoom(zoom);
+        renderer.resetCameraClippingRange();
+        renderWindow.render();
+      }
     },
     dispose() {
       actors.clear();
