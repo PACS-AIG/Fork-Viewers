@@ -44,7 +44,7 @@ export const RICH = 'renal';
 // ---- the synthetic series -------------------------------------------------------------
 export const SERIES = '2.25.880001';
 export const FRAME_OF_REFERENCE = '2.25.880002';
-const sop = (k: number) => `2.25.8801${String(k).padStart(2, '0')}`;
+export const sop = (k: number) => `2.25.8801${String(k).padStart(2, '0')}`;
 export const SLICES = 20;
 export const SIZE = 64;
 export const PIXEL_MM = 4;

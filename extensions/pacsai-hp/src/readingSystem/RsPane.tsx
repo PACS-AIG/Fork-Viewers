@@ -46,6 +46,7 @@ import {
   revisionsView,
   type ChangeLine,
 } from './rsModel';
+import { studyMeasurements } from './rsMeasurements';
 
 export const COPILOT_KEY_LABEL = 'K';
 
@@ -103,6 +104,10 @@ const CSS = `
 .prs-copilot dt { color: #7F8EA0; }
 .prs-copilot dd { margin: 0; }
 .prs-copilot h5 { margin: 8px 0 2px; font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: #7F8EA0; }
+.prs-copilot-study > p { margin: 0 0 6px; color: #7F8EA0; font-size: 12px; }
+.prs-copilot-study ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.prs-copilot-study li { display: flex; align-items: center; gap: 8px; }
+.prs-copilot-study li > span { flex: 1 1 auto; min-width: 0; }
 .prs-btn[aria-pressed="true"] { border-color: #8AB4F8; color: #8AB4F8; }
 .prs-anatomy-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 2px 0 8px; margin-bottom: 6px; border-bottom: 1px solid #1B2735; }
 .prs-show-all { margin-left: auto; padding: 2px 10px; }
@@ -496,10 +501,20 @@ function Changes({ snap, controller }: { snap: RsSnapshot; controller: RsControl
   );
 }
 
-function Copilot({ snap, controller }: { snap: RsSnapshot; controller: RsController }) {
-  const view = snap.docs?.evidence
-    ? copilotView(snap.docs.evidence, snap.selection?.entryId ?? null)
-    : null;
+function Copilot({
+  snap,
+  controller,
+  anatomy,
+}: {
+  snap: RsSnapshot;
+  controller: RsController;
+  /** For Show: the anatomy overlay brings a measured line into view. */
+  anatomy: AnatomyStore | null;
+}) {
+  const entryId = snap.selection?.entryId ?? null;
+  // No finding selected: the study's view, its numbers kept out of the report (1.22).
+  const study = entryId ? null : studyMeasurements(snap.docs?.evidence);
+  const view = snap.docs?.evidence && entryId ? copilotView(snap.docs.evidence, entryId) : null;
   const closeRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     closeRef.current?.focus();
@@ -534,7 +549,7 @@ function Copilot({ snap, controller }: { snap: RsSnapshot; controller: RsControl
       }}
     >
       <header>
-        <h4>Copilot{view ? `: ${view.heading}` : ''}</h4>
+        <h4>Copilot{view ? `: ${view.heading}` : study ? ': this study' : ''}</h4>
         <button
           ref={closeRef}
           type="button"
@@ -545,7 +560,41 @@ function Copilot({ snap, controller }: { snap: RsSnapshot; controller: RsControl
           Close
         </button>
       </header>
-      {!view ? (
+      {study ? (
+        <div
+          className="prs-copilot-study"
+          data-rs-copilot-study=""
+        >
+          <p>Numbers the report leaves out: shown here, never written into the draft.</p>
+          {study.length ? (
+            <ul data-rs-copilot-measurements="">
+              {study.map(m => (
+                <li
+                  key={m.entryId}
+                  data-rs-copilot-measurement={m.entryId}
+                >
+                  <span>
+                    {m.title} · {m.amount} · not in the report
+                  </span>
+                  {m.hasLine && anatomy ? (
+                    <button
+                      type="button"
+                      className="prs-btn"
+                      data-rs-copilot-show={m.entryId}
+                      title="Bring the slice it was measured on into view, with its line"
+                      onClick={() => anatomy.showMeasuredLine(m.entryId)}
+                    >
+                      Show
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="prs-empty">The evidence view lists no such numbers for this study.</div>
+          )}
+        </div>
+      ) : !view ? (
         <div className="prs-empty">The evidence view does not describe this finding.</div>
       ) : (
         <>
@@ -832,6 +881,7 @@ export function RsPane({
               <Copilot
                 snap={snap}
                 controller={controller}
+                anatomy={anatomy}
               />
             ) : null}
           </div>
