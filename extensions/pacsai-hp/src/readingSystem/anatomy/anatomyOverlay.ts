@@ -42,6 +42,12 @@
  *     reference (anatomyGuides), redrawn with the camera; none on a view
  *     within PARALLEL_DEG of the plane. Its own switch, apart from the
  *     labels'. Not an annotation either.
+ *   - A number's measured line (the study's evidence view: a midline shift
+ *     from the septum to its foot on the plane, reported or kept out of the
+ *     report) on the views of its series or frame of reference, only while
+ *     the view is within half a slice of both its ends, labelled ("2 mm R").
+ *     Its sentence (or the Copilot's Show) brings it into view: its own
+ *     instance on a stack, its midpoint on a volume, then the landing ring.
  *
  * Cornerstone comes in as an argument (the extension hands it over at its
  * registration), so the pane's modules load without it.
@@ -55,11 +61,20 @@ import {
 } from './anatomyGeometry';
 import type { Rgb } from './anatomyColors';
 import { deepestPoint, placeCallout, type CalloutSide, type Rect } from './anatomyFocus';
-import { gridBounds, imageBounds, planeOnView, type Bound, type ViewPlane } from './anatomyGuides';
+import {
+  gridBounds,
+  imageBounds,
+  planeOnView,
+  segmentOnView,
+  viewNormal,
+  type Bound,
+  type ViewPlane,
+} from './anatomyGuides';
 import { relatedVerdict, seriesFacts, type RelatedVerdict } from './anatomyRelated';
 import { renderLabels, type RenderOutput } from './anatomyRender';
 import {
   displayName,
+  LINE_TARGET,
   type AnatomyRenderSet,
   type AnatomyStore,
   type AnatomyTarget,
@@ -123,6 +138,14 @@ interface CsViewport {
   getCurrentImageIdIndex?: () => number;
 }
 
+/** A measured line as last drawn on a view: its entry, label and ends (canvas px). */
+interface LineDrawn {
+  key: string;
+  label: string;
+  from: [number, number];
+  to: [number, number];
+}
+
 /** The skull's midline on a view as last drawn: its cut (canvas px), or why there is none. */
 interface MidlineDrawn {
   state: 'line' | 'parallel' | 'off';
@@ -165,6 +188,10 @@ interface Attached {
   /** The midline as last drawn here (null: no plane for this view). */
   midline: MidlineDrawn | null;
   midKey: string;
+  /** The measured lines drawn here, in their own group of the guides' layer. */
+  lineGroup: SVGGElement;
+  lines: LineDrawn[];
+  lineKey: string;
   /** The name as last placed (null: none shown). */
   callout: { key: string; side: CalloutSide; anchor: [number, number]; box: Rect } | null;
   /** A click's landing still to come here: its structure and the stack image it went to (null: a camera move). */
@@ -188,6 +215,10 @@ const GUIDES_ATTR = 'data-pacsai-anatomy-guides';
 /** The midline's dashes: the brief's plane colour on a dark image, over a dark halo. */
 export const MIDLINE_COLOR = '#4CC0C9';
 const MIDLINE_DASH = '7 5';
+/** A measured line's colour (the brief's measurement amber on a dark image). */
+export const LINE_COLOR = '#EFA54D';
+/** Half a slice when a view's own spacing cannot be read (mm). */
+const HALF_SLICE_FALLBACK = 0.5;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 /** How long after a click a view may still land and show the ring, ms. */
 export const LANDING_WAIT_MS = 15000;
@@ -291,6 +322,21 @@ function frameOfImage(
   }
 }
 
+function instanceOfImage(
+  metaData: CornerstoneApi['metaData'],
+  imageId: string | undefined
+): string | null {
+  if (!imageId) {
+    return null;
+  }
+  try {
+    const m = metaData.get('sopCommonModule', imageId) as { sopInstanceUID?: string } | undefined;
+    return typeof m?.sopInstanceUID === 'string' ? m.sopInstanceUID : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 /** The image planes of a series among these images, or null while any is not known yet. */
 function planesOf(
   metaData: CornerstoneApi['metaData'],
@@ -366,6 +412,8 @@ export function createAnatomyOverlay({
     scans: 0,
     pulses: 0,
     midlines: 0,
+    lineDraws: 0,
+    lineJumps: 0,
   };
   const now = (): number => {
     try {
@@ -765,38 +813,35 @@ export function createAnatomyOverlay({
   function draw(a: Attached) {
     a.queued = false;
     drawLabels(a);
-    drawMidline(a);
+    drawGuides(a);
   }
 
-  /**
-   * The skull's midline on this view: where its plane cuts the view's plane,
-   * clipped to the canvas and to the image (a stack's image, else its series'
-   * grid), dashed; or nothing, with why, for the harness.
-   */
-  function drawMidline(a: Attached) {
-    const none = (state: MidlineDrawn | null) => {
-      a.midline = state;
-      a.midKey = '';
-      if (a.guides.style.display !== 'none') {
-        a.guides.style.display = 'none';
-      }
-    };
+  /** What the guides need of a view: its plane, its image and series, and whether it is a stack. */
+  interface GuideView {
+    vp: CsViewport;
+    view: ViewPlane;
+    stack: boolean;
+    current: string | undefined;
+    shownUID: string;
+    frameUID: string | null;
+  }
+
+  function guideViewOf(a: Attached): GuideView | null {
     const vp = viewportOf(a.element);
     const W = Math.round(a.host.clientWidth);
     const H = Math.round(a.host.clientHeight);
     if (!vp || W < 2 || H < 2) {
-      return none(null);
+      return null;
     }
     let current: string | undefined;
     try {
       current = vp.getCurrentImageId?.() ?? vp.getImageIds?.()[0];
     } catch (_) {
-      return none(null);
+      return null;
     }
     const shownUID = seriesOf(current);
-    const plane = shownUID ? store.skullPlaneFor(shownUID, frameOfImage(metaData, current)) : null;
-    if (!plane) {
-      return none(null);
+    if (!shownUID) {
+      return null;
     }
     let p00, p10, p01;
     try {
@@ -804,27 +849,42 @@ export function createAnatomyOverlay({
       p10 = vp.canvasToWorld([1.5, 0.5]);
       p01 = vp.canvasToWorld([0.5, 1.5]);
     } catch (_) {
-      return none(null);
+      return null;
     }
     if (!isPoint(p00) || !isPoint(p10) || !isPoint(p01)) {
-      return none(null);
+      return null;
     }
     const stack = typeof vp.setImageIdIndex === 'function';
     // A stack's camera is on its image only once the image is drawn (as for the labels).
     if (stack && !onImagePlane(p00, current)) {
-      return none(null);
+      return null;
     }
     const shift = cpuPixelShift(metaData, vp.useCPURendering, current);
     const o: Vec3 = [p00[0], p00[1], p00[2]];
-    const view: ViewPlane = {
-      origin: sub(o, shift),
-      stepX: sub([p10[0], p10[1], p10[2]], o),
-      stepY: sub([p01[0], p01[1], p01[2]], o),
-      width: W,
-      height: H,
+    return {
+      vp,
+      stack,
+      current,
+      shownUID,
+      frameUID: frameOfImage(metaData, current),
+      view: {
+        origin: sub(o, shift),
+        stepX: sub([p10[0], p10[1], p10[2]], o),
+        stepY: sub([p01[0], p01[1], p01[2]], o),
+        width: W,
+        height: H,
+      },
     };
+  }
+
+  /** The skull's midline on a view: where its plane cuts it, clipped to the image (a stack's image, else its series' grid). */
+  function midlineOn(g: GuideView): MidlineDrawn | null {
+    const plane = store.skullPlaneFor(g.shownUID, g.frameUID);
+    if (!plane) {
+      return null;
+    }
     let bounds: Bound[] = [];
-    const image = stack ? planeOf(current) : null;
+    const image = g.stack ? planeOf(g.current) : null;
     if (image?.rows && image.columns && image.rowSpacing && image.columnSpacing) {
       bounds = imageBounds({
         origin: image.o,
@@ -835,27 +895,224 @@ export function createAnatomyOverlay({
         rowSpacing: image.rowSpacing,
         columnSpacing: image.columnSpacing,
       });
-    } else if (!stack && plane.indexFromLps && plane.shape) {
+    } else if (!g.stack && plane.indexFromLps && plane.shape) {
       bounds = gridBounds(plane.indexFromLps, plane.shape);
     }
-    const cut = planeOnView(view, plane, bounds);
-    if (cut.kind !== 'line') {
-      return none({ state: cut.kind });
+    const cut = planeOnView(g.view, plane, bounds);
+    return cut.kind === 'line'
+      ? { state: 'line', from: cut.from, to: cut.to }
+      : { state: cut.kind };
+  }
+
+  /**
+   * Half a slice on a view: a stack's, half the way to its nearer neighbour of
+   * the series; a volume's, half the series' slice spacing when it looks along
+   * the series' own normal, else half its finest pixel.
+   */
+  function halfSliceOf(g: GuideView): number {
+    let ids: string[] = [];
+    try {
+      ids = g.vp.getImageIds?.() ?? [];
+    } catch (_) {
+      ids = [];
     }
-    const ends = [cut.from[0], cut.from[1], cut.to[0], cut.to[1]].map(v => v.toFixed(1));
-    const key = ends.join(',');
-    if (key !== a.midKey) {
-      for (const line of [a.midHalo, a.midLine]) {
-        line.setAttribute('x1', ends[0]);
-        line.setAttribute('y1', ends[1]);
-        line.setAttribute('x2', ends[2]);
-        line.setAttribute('y2', ends[3]);
+    const p = planeOf(g.current);
+    if (!p) {
+      return HALF_SLICE_FALLBACK;
+    }
+    if (g.stack) {
+      let index = -1;
+      try {
+        index = g.vp.getCurrentImageIdIndex?.() ?? ids.indexOf(g.current ?? '');
+      } catch (_) {
+        index = ids.indexOf(g.current ?? '');
       }
-      a.midKey = key;
-      counts.midlines++;
+      let spacing = Infinity;
+      for (const k of [index - 1, index + 1]) {
+        const q =
+          k >= 0 && k < ids.length && seriesOf(ids[k]) === g.shownUID ? planeOf(ids[k]) : null;
+        if (q) {
+          spacing = Math.min(spacing, Math.abs(dot(from(q.o, p.o), p.n)));
+        }
+      }
+      return Number.isFinite(spacing) && spacing > 0 ? spacing / 2 : HALF_SLICE_FALLBACK;
     }
-    a.guides.style.display = 'block';
-    a.midline = { state: 'line', from: cut.from, to: cut.to };
+    const n = viewNormal(g.view);
+    const next = ids.length > 1 ? planeOf(ids[1]) : null;
+    const first = ids.length ? planeOf(ids[0]) : null;
+    if (n && first && next && Math.abs(dot(n, first.n)) > 0.98) {
+      const gap = Math.abs(dot(from(next.o, first.o), first.n));
+      if (gap > 0) {
+        return gap / 2;
+      }
+    }
+    const fine = Math.min(p.rowSpacing ?? Infinity, p.columnSpacing ?? Infinity);
+    return Number.isFinite(fine) ? fine / 2 : HALF_SLICE_FALLBACK;
+  }
+
+  /** The measured lines on a view: those of its series or frame of reference within half a slice of it. */
+  function linesOn(g: GuideView): LineDrawn[] {
+    const lines = store.measuredLinesFor(g.shownUID, g.frameUID);
+    if (!lines.length) {
+      return [];
+    }
+    const half = halfSliceOf(g);
+    const out: LineDrawn[] = [];
+    for (const l of lines) {
+      const seg = segmentOnView(g.view, l.ends, half);
+      if (seg) {
+        out.push({ key: l.key, label: l.label, from: seg.from, to: seg.to });
+      }
+    }
+    return out;
+  }
+
+  /** The measured lines' marks: a halo and the line, a dot at each end, and the label beside the middle. */
+  function renderLines(a: Attached, lines: LineDrawn[], W: number, H: number) {
+    const key = lines
+      .map(l => `${l.key}|${l.label}|${[...l.from, ...l.to].map(v => v.toFixed(1)).join(',')}`)
+      .join(';');
+    if (key === a.lineKey) {
+      return;
+    }
+    a.lineKey = key;
+    while (a.lineGroup.firstChild) {
+      a.lineGroup.firstChild.remove();
+    }
+    for (const l of lines) {
+      const g = doc.createElementNS(SVG_NS, 'g') as SVGGElement;
+      g.setAttribute('data-pacsai-measured-line', l.key);
+      const seg = (stroke: string, width: string) => {
+        const line = doc.createElementNS(SVG_NS, 'line') as SVGLineElement;
+        line.setAttribute('x1', l.from[0].toFixed(1));
+        line.setAttribute('y1', l.from[1].toFixed(1));
+        line.setAttribute('x2', l.to[0].toFixed(1));
+        line.setAttribute('y2', l.to[1].toFixed(1));
+        line.setAttribute('stroke', stroke);
+        line.setAttribute('stroke-width', width);
+        line.setAttribute('stroke-linecap', 'round');
+        return line;
+      };
+      g.append(seg('rgba(0, 0, 0, 0.6)', '4'), seg(LINE_COLOR, '2'));
+      for (const [x, y] of [l.from, l.to]) {
+        const end = doc.createElementNS(SVG_NS, 'circle') as SVGCircleElement;
+        end.setAttribute('cx', x.toFixed(1));
+        end.setAttribute('cy', y.toFixed(1));
+        end.setAttribute('r', '2.5');
+        end.setAttribute('fill', LINE_COLOR);
+        end.setAttribute('stroke', 'rgba(0, 0, 0, 0.7)');
+        end.setAttribute('stroke-width', '1');
+        g.append(end);
+      }
+      // The label off the line's middle, on the side away from the canvas edge it is nearer.
+      const dx = l.to[0] - l.from[0];
+      const dy = l.to[1] - l.from[1];
+      const length = Math.hypot(dx, dy) || 1;
+      let px = -dy / length;
+      let py = dx / length;
+      const mx = (l.from[0] + l.to[0]) / 2;
+      const my = (l.from[1] + l.to[1]) / 2;
+      if ((py < 0 && my < 40) || (py > 0 && my > H - 40) || (py === 0 && px * (mx - W / 2) > 0)) {
+        px = -px;
+        py = -py;
+      }
+      const text = doc.createElementNS(SVG_NS, 'text') as SVGTextElement;
+      text.setAttribute('data-pacsai-measured-label', '');
+      text.setAttribute('x', (mx + px * 16).toFixed(1));
+      text.setAttribute('y', (my + py * 16 + 4).toFixed(1));
+      text.setAttribute('text-anchor', 'middle');
+      text.setAttribute('fill', LINE_COLOR);
+      text.setAttribute('stroke', 'rgba(0, 0, 0, 0.75)');
+      text.setAttribute('stroke-width', '3');
+      text.setAttribute('paint-order', 'stroke');
+      text.setAttribute('font', '600 12px system-ui, -apple-system, "Segoe UI", sans-serif');
+      text.setAttribute('style', 'font: 600 12px system-ui, -apple-system, "Segoe UI", sans-serif');
+      text.textContent = l.label;
+      g.append(text);
+      a.lineGroup.append(g);
+    }
+    counts.lineDraws++;
+  }
+
+  /**
+   * The guides on this view: the skull's midline (dashed where its plane cuts
+   * the view) and the measured lines on it; a measured line's landing ring
+   * where its sentence brought the view. Nothing drawn: the layer is hidden.
+   */
+  function drawGuides(a: Attached) {
+    const g = guideViewOf(a);
+    // A measured line's jump that had to hang its series first: now the series is here.
+    if (
+      g &&
+      pendingJump &&
+      pendingJump.key.startsWith(LINE_TARGET) &&
+      pendingJump.seriesUID === g.shownUID
+    ) {
+      const target = pendingJump;
+      pendingJump = null;
+      const landing = bringTo(g.vp, target.point, target.seriesUID, false, target.instance ?? null);
+      if (landing) {
+        a.landing = { key: target.key, index: landing.index, until: now() + LANDING_WAIT_MS };
+        return; // the jump renders again, and that render draws
+      }
+    }
+    const settingsOn = store.getSnapshot().settings.midline;
+    const midline = g && settingsOn ? midlineOn(g) : null;
+    if (midline?.state === 'line' && midline.from && midline.to) {
+      const ends = [...midline.from, ...midline.to].map(v => v.toFixed(1));
+      const key = ends.join(',');
+      if (key !== a.midKey) {
+        for (const line of [a.midHalo, a.midLine]) {
+          line.setAttribute('x1', ends[0]);
+          line.setAttribute('y1', ends[1]);
+          line.setAttribute('x2', ends[2]);
+          line.setAttribute('y2', ends[3]);
+        }
+        a.midKey = key;
+        counts.midlines++;
+      }
+      a.midHalo.style.display = '';
+      a.midLine.style.display = '';
+    } else {
+      a.midKey = '';
+      a.midHalo.style.display = 'none';
+      a.midLine.style.display = 'none';
+    }
+    a.midline = midline;
+    const lines = g ? linesOn(g) : [];
+    renderLines(a, lines, g?.view.width ?? 0, g?.view.height ?? 0);
+    a.lines = lines;
+    const shown = midline?.state === 'line' || lines.length > 0;
+    if (a.guides.style.display !== (shown ? 'block' : 'none')) {
+      a.guides.style.display = shown ? 'block' : 'none';
+    }
+    // A measured line's landing: once the view shows where it went and the line is drawn.
+    const landing = a.landing;
+    if (g && landing && landing.key.startsWith(LINE_TARGET)) {
+      let index: number | undefined;
+      try {
+        index = g.vp.getCurrentImageIdIndex?.();
+      } catch (_) {
+        index = undefined;
+      }
+      const drawn = lines.find(l => `${LINE_TARGET}${l.key}` === landing.key);
+      if (drawn && (landing.index === null || landing.index === index)) {
+        a.landing = null;
+        const pad = 6;
+        startPulse(
+          a,
+          {
+            left: Math.min(drawn.from[0], drawn.to[0]) - pad,
+            top: Math.min(drawn.from[1], drawn.to[1]) - pad,
+            right: Math.max(drawn.from[0], drawn.to[0]) + pad,
+            bottom: Math.max(drawn.from[1], drawn.to[1]) + pad,
+          },
+          LINE_COLOR
+        );
+      } else if (now() > landing.until) {
+        a.landing = null;
+      }
+    }
   }
 
   function drawLabels(a: Attached) {
@@ -899,7 +1156,12 @@ export function createAnatomyOverlay({
     if (!rs || !rs.layers.length) {
       return clear(a);
     }
-    if (!resampled && pendingJump && pendingJump.seriesUID === anatomyUID) {
+    if (
+      !resampled &&
+      pendingJump &&
+      !pendingJump.key.startsWith(LINE_TARGET) &&
+      pendingJump.seriesUID === anatomyUID
+    ) {
       const target = pendingJump;
       pendingJump = null;
       const landing = bringTo(vp, target.point, anatomyUID, false);
@@ -965,7 +1227,7 @@ export function createAnatomyOverlay({
     counts.draws++;
     // A click's landing here: the stack shows the image it went to, or the camera has moved.
     let landed: { key: string } | null = null;
-    if (a.landing) {
+    if (a.landing && !a.landing.key.startsWith(LINE_TARGET)) {
       let index: number | undefined;
       try {
         index = vp.getCurrentImageIdIndex?.();
@@ -1174,7 +1436,9 @@ export function createAnatomyOverlay({
     midLine.setAttribute('stroke', MIDLINE_COLOR);
     midLine.setAttribute('stroke-width', '1.5');
     midLine.setAttribute('stroke-dasharray', MIDLINE_DASH);
-    guides.append(midHalo, midLine);
+    const lineGroup = doc.createElementNS(SVG_NS, 'g') as SVGGElement;
+    lineGroup.setAttribute('data-pacsai-measured', '');
+    guides.append(midHalo, midLine, lineGroup);
     canvas.after(guides);
     guides.after(marks);
     const name = doc.createElement('div');
@@ -1219,6 +1483,9 @@ export function createAnatomyOverlay({
       midLine,
       midline: null,
       midKey: '',
+      lineGroup,
+      lines: [],
+      lineKey: '',
       callout: null,
       landing: null,
       pulse: null,
@@ -1344,21 +1611,28 @@ export function createAnatomyOverlay({
     vp: CsViewport,
     point: Vec3,
     seriesUID: string,
-    onImage: boolean
+    onImage: boolean,
+    instance: string | null = null
   ): Landing | null {
     try {
       if (typeof vp.setImageIdIndex === 'function') {
         const ids = vp.getImageIds?.() ?? [];
         let best = -1;
         let bestDistance = Infinity;
-        ids.forEach((id, i) => {
-          const p = seriesOf(id) === seriesUID ? planeOf(id) : null;
-          const d = p ? Math.abs(dot(from(point, p.o), p.n)) : Infinity;
-          if (d < bestDistance) {
-            bestDistance = d;
-            best = i;
-          }
-        });
+        // A measured line's own instance, where the stack has it; else the image nearest the point.
+        if (instance) {
+          best = ids.findIndex(id => instanceOfImage(metaData, id) === instance);
+        }
+        if (best < 0) {
+          ids.forEach((id, i) => {
+            const p = seriesOf(id) === seriesUID ? planeOf(id) : null;
+            const d = p ? Math.abs(dot(from(point, p.o), p.n)) : Infinity;
+            if (d < bestDistance) {
+              bestDistance = d;
+              best = i;
+            }
+          });
+        }
         if (best < 0 || (onImage && !liesOn(ids, best, point, seriesUID))) {
           return null;
         }
@@ -1388,6 +1662,7 @@ export function createAnatomyOverlay({
    * another series of the acquisition to its image through that point.
    */
   function navigate(target: AnatomyTarget): boolean {
+    const isLine = target.key.startsWith(LINE_TARGET);
     const active = activeViewportId();
     const list = [...attached.values()]
       .map(a => ({ a, vp: viewportOf(a.element) }))
@@ -1405,8 +1680,21 @@ export function createAnatomyOverlay({
       }
       let landing: Landing | null = null;
       if (ids.some(id => seriesOf(id) === target.seriesUID)) {
-        landing = bringTo(vp, target.point, target.seriesUID, false);
-      } else if (shown && relatedSource(shown) === target.seriesUID) {
+        landing = bringTo(
+          vp,
+          target.point,
+          target.seriesUID,
+          false,
+          isLine ? (target.instance ?? null) : null
+        );
+      } else if (
+        shown &&
+        (isLine
+          ? Boolean(target.frameOfReferenceUID) &&
+            frameOfImage(metaData, vp.getCurrentImageId?.() ?? ids[0]) ===
+              target.frameOfReferenceUID
+          : relatedSource(shown) === target.seriesUID)
+      ) {
         landing = bringTo(vp, target.point, shown, true);
       }
       if (landing) {
@@ -1417,6 +1705,9 @@ export function createAnatomyOverlay({
     }
     if (moved > 0) {
       counts.jumps += moved;
+      if (isLine) {
+        counts.lineJumps += moved;
+      }
       return true;
     }
     // No viewport shows the series: hang it in the active viewport, and jump once it draws.
@@ -1561,6 +1852,12 @@ export function createAnatomyOverlay({
               }
             : null,
           pulsing: a.pulse !== null,
+          lines: a.lines.map(l => ({
+            key: l.key,
+            label: l.label,
+            from: l.from.map(x => Math.round(x * 10) / 10),
+            to: l.to.map(x => Math.round(x * 10) / 10),
+          })),
           midline: a.midline
             ? {
                 state: a.midline.state,

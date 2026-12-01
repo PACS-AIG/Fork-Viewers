@@ -214,6 +214,19 @@ export interface RsVersions extends RsEnvelope {
 
 // ---- evidence view (what the Copilot shows) ----------------------------------------
 
+/**
+ * 1.11 (D-293): the line a number was measured along: its two ends in DICOM
+ * patient (LPS) mm, its series and frame of reference, and the instance both
+ * ends lie on (null across slices). Read leniently by rsMeasurements.
+ */
+export interface RsMeasuredLineDoc {
+  kind?: string;
+  ends_mm?: number[][];
+  frameOfReferenceUID?: string;
+  seriesUID?: string;
+  sopInstanceUID?: string | null;
+}
+
 export interface RsCanonical {
   kind?: string | null;
   value?: number | null;
@@ -226,6 +239,22 @@ export interface RsCanonical {
   huDisplay?: number | null;
   phase?: string | null;
   direction?: string | null;
+  line?: RsMeasuredLineDoc | null;
+}
+
+/**
+ * 1.22 (D-380): a machine measurement the report leaves out (under its
+ * relevance minimum), its canonical evidence built as a reported finding's.
+ * For the Copilot's study view only, never a sentence.
+ */
+export interface RsAvailableMeasurement {
+  entryId: string;
+  kind?: string;
+  section?: string | null;
+  tier?: string;
+  quantity: string;
+  authorization?: string | null;
+  canonical: RsCanonical;
 }
 
 export interface RsSource {
@@ -291,6 +320,8 @@ export interface RsFindingEvidence {
 export interface RsEvidenceView extends RsEnvelope {
   artifact: 'evidence_view';
   findings: RsFindingEvidence[];
+  /** 1.22: the numbers the report leaves out; absent in a 1.21 document (read as none). */
+  measurements?: RsAvailableMeasurement[];
   study: {
     processingPanel: Array<{
       region: string;

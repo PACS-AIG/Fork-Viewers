@@ -15,7 +15,10 @@
  *   - It polls the study's versions and reads the documents again when a
  *     revision moved, so a late result or another reader's edit shows.
  *   - A click selects a sentence and opens nothing; `openCopilot` (one key)
- *     opens the Copilot on the selected finding (invariant 16).
+ *     opens the Copilot on the selected finding (invariant 16). With no
+ *     sentence selected it opens the study's view instead, when the evidence
+ *     view has numbers the report leaves out (1.22's measurements) to list;
+ *     else it asks for a sentence, as before.
  *   - Accept, Reject and Undo post typed events against the published revision
  *     shown; 409 (the draft moved) reads the documents again and says so, and
  *     nothing is applied twice: a retry re-sends the same event id.
@@ -39,6 +42,7 @@ import {
   type RsSelection,
 } from './rsEvents';
 import { draftView, selectionOf, type DraftPassage } from './rsModel';
+import { studyMeasurements } from './rsMeasurements';
 
 export type RsPhase = 'idle' | 'loading' | 'ready' | 'not_served' | 'refused' | 'failed';
 /**
@@ -520,7 +524,8 @@ export function createRsController(deps: RsControllerDeps): RsController {
     if (state.phase !== 'ready') {
       return false;
     }
-    if (!state.selection?.entryId) {
+    // No sentence: the study's view, when it has numbers kept out of the report to list.
+    if (!state.selection?.entryId && !studyMeasurements(state.docs?.evidence).length) {
       set({
         notice: {
           level: 'info',

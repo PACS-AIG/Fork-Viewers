@@ -298,6 +298,45 @@ describe('the reading-system pane state (RS-36)', () => {
     expect(t.controller.getSnapshot().selection?.passageId).toBe('p-imp');
   });
 
+  it("opens the study's view with no sentence selected while the evidence view has numbers the report leaves out (1.22)", async () => {
+    const ev = makeEvidence();
+    (ev as unknown as { measurements: unknown[] }).measurements = [
+      {
+        entryId: 'M-1',
+        kind: 'plain_measurement',
+        tier: 'available',
+        quantity: 'midline_shift',
+        canonical: { value: 2.434, display: 2, units: 'mm', direction: 'right' },
+      },
+    ];
+    const t = setup({ evidenceView: jest.fn(async () => ev) });
+    t.controller.enter(STUDY);
+    await flush();
+    expect(t.controller.openCopilot()).toBe(true);
+    const snap = t.controller.getSnapshot();
+    expect([snap.copilotOpen, snap.selection, snap.notice]).toEqual([true, null, null]);
+    expect(t.onSelect).not.toHaveBeenCalled();
+    // A sentence then: the open Copilot follows it to its finding.
+    t.controller.select('p-liver');
+    expect(t.controller.getSnapshot().copilotOpen).toBe(true);
+    expect(t.controller.getSnapshot().selection?.entryId).toBe('F1');
+    // A 1.21 document (no list) or an empty one: a sentence first, as before. (No await in a
+    // loop: this build's regenerator cannot take one.)
+    const refuses = async (measurements?: unknown[]) => {
+      const plain = makeEvidence();
+      if (measurements) {
+        (plain as unknown as { measurements: unknown[] }).measurements = measurements;
+      }
+      const u = setup({ evidenceView: jest.fn(async () => plain) });
+      u.controller.enter(STUDY);
+      await flush();
+      expect(u.controller.openCopilot()).toBe(false);
+      expect(u.controller.getSnapshot().notice?.text).toMatch(/Select a sentence first/);
+    };
+    await refuses();
+    await refuses([]);
+  });
+
   it('accepts against the published revision shown, with the capture, and reads the documents again', async () => {
     const t = setup();
     t.set({

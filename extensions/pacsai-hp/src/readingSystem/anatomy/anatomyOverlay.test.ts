@@ -1155,3 +1155,141 @@ describe("the skull's midline on the views (RS-36, D-288; contract 1.22's brief)
     overlay.destroy();
   });
 });
+
+describe('a measured line on the views (RS-36, contract 1.11 canonical line; 1.22 measurements)', () => {
+  /** A line on test slice 2 (z = 16 mm): the septum's point to its foot, x from 2 to -2 mm at y = -2. */
+  const LINE = {
+    key: 'F7',
+    label: '3 mm L',
+    ends: [
+      [2, -2, 16],
+      [-2, -2, 16],
+    ] as [[number, number, number], [number, number, number]],
+    seriesUID: SERIES,
+    frameOfReferenceUID: '2.25.1003',
+    sopInstanceUID: '2.25.1102',
+  };
+  const lineGroup = (inner: HTMLElement) =>
+    inner.querySelector('svg[data-pacsai-anatomy-guides] g[data-pacsai-measured]') as SVGGElement;
+  const drawnLines = (overlay: ReturnType<typeof createAnatomyOverlay>, n = 0) =>
+    (overlay.harnessState().viewports as Array<{ lines: unknown[] }>)[n].lines;
+  beforeEach(() => {
+    puts.length = 0;
+    frames.length = 0;
+    cs.enabled.clear();
+    cs.meta.clear();
+    document.body.innerHTML = '';
+  });
+  /** The test images' instances, as cornerstone's provider answers them. */
+  const registerInstances = (prefix: string) => {
+    for (let k = 0; k < GRID.nz; k++) {
+      cs.meta.set(`sopCommonModule|${prefix}${k}`, { sopInstanceUID: `2.25.110${k}` });
+    }
+  };
+
+  it('draws it where it was measured, labelled, within half a slice; apart from the midline switch', async () => {
+    const store = await loadedStore();
+    store.setMeasuredLines([LINE]);
+    registerImages(SERIES, 'a');
+    const { element, inner, state } = viewport('vp1', 'a', 2, false, 25);
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element });
+    rendered(element);
+    runFrames();
+    // x = 2 mm at canvas 25 * ((2 + 8) / 2 + 0.5) = 137.5; y = -2 mm at 62.5.
+    expect(drawnLines(overlay)).toEqual([
+      { key: 'F7', label: '3 mm L', from: [137.5, 62.5], to: [87.5, 62.5] },
+    ]);
+    const g = lineGroup(inner).querySelector('g[data-pacsai-measured-line="F7"]')!;
+    expect(g.querySelector('text[data-pacsai-measured-label]')?.textContent).toBe('3 mm L');
+    expect(g.querySelectorAll('circle')).toHaveLength(2);
+    expect(
+      (inner.querySelector('svg[data-pacsai-anatomy-guides]') as SVGSVGElement).style.display
+    ).toBe('block');
+    // The next slice (3 mm on, half a slice is 1.5 mm): not drawn there.
+    state.slice = 3;
+    rendered(element);
+    runFrames();
+    expect(drawnLines(overlay)).toEqual([]);
+    expect(lineGroup(inner).childElementCount).toBe(0);
+    // Back on its slice with the midline off: the measured line stays.
+    state.slice = 2;
+    store.setMidline(false);
+    rendered(element);
+    runFrames();
+    expect(drawnLines(overlay)).toHaveLength(1);
+    // None once the evidence view has none.
+    store.setMeasuredLines([]);
+    runFrames();
+    expect(drawnLines(overlay)).toEqual([]);
+    overlay.destroy();
+  });
+
+  it('brings it into view by its instance and rings it on landing; a volume view moves to its midpoint', async () => {
+    const store = await loadedStore();
+    store.setMeasuredLines([LINE]);
+    registerImages(SERIES, 'a');
+    registerInstances('a');
+    const stack = viewport('vp1', 'a', 4, false, 25);
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element: stack.element });
+    rendered(stack.element);
+    runFrames();
+    expect(store.showMeasuredLine('F7')).toBe(true);
+    // Its instance is image 2 (2.25.1102).
+    expect(stack.vp.setImageIdIndex).toHaveBeenCalledWith(2);
+    expect(stack.state.slice).toBe(2);
+    rendered(stack.element);
+    runFrames();
+    expect(drawnLines(overlay)).toHaveLength(1);
+    const counts = overlay.harnessState().counts as Record<string, number>;
+    expect(counts.pulses).toBe(1);
+    expect(counts.lineJumps).toBe(1);
+    // A volume view of the series (no stack index): its camera goes through the line's midpoint.
+    stack.vp.setImageIdIndex = undefined;
+    store.showMeasuredLine('F7');
+    expect(stack.vp.jumpToWorld).toHaveBeenLastCalledWith([0, -2, 16]);
+    overlay.destroy();
+  });
+
+  it("hangs the line's series in the active viewport when no view shows it, and lands on its image once it draws", async () => {
+    const store = await loadedStore();
+    store.setMeasuredLines([LINE]);
+    registerImages('2.25.4242', 'b');
+    registerImages(SERIES, 'a');
+    registerInstances('a');
+    const only = viewport('vp1', 'b', 0, false, 25);
+    const setDisplaySetsForViewports = jest.fn();
+    const getViewportsRequireUpdate = jest.fn(() => [
+      { viewportId: 'vp1', displaySetInstanceUIDs: ['ds-ct'] },
+    ]);
+    const services: OverlayServices = {
+      viewportGridService: {
+        getState: () => ({ activeViewportId: 'vp1' }),
+        setDisplaySetsForViewports,
+      },
+      hangingProtocolService: { getViewportsRequireUpdate },
+      displaySetService: {
+        getActiveDisplaySets: () => [
+          { displaySetInstanceUID: 'ds-ct', SeriesInstanceUID: SERIES, images: [1, 2, 3, 4, 5] },
+        ],
+      },
+    };
+    const overlay = createAnatomyOverlay({ store, services, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element: only.element });
+    expect(store.showMeasuredLine('F7')).toBe(true);
+    expect(setDisplaySetsForViewports).toHaveBeenCalledWith([
+      { viewportId: 'vp1', displaySetInstanceUIDs: ['ds-ct'] },
+    ]);
+    only.vp.getImageIds = () => Array.from({ length: GRID.nz }, (_, k) => `a${k}`);
+    only.vp.getCurrentImageId = () => `a${only.state.slice}`;
+    rendered(only.element);
+    runFrames();
+    expect(only.vp.setImageIdIndex).toHaveBeenCalledWith(2);
+    rendered(only.element);
+    runFrames();
+    expect(drawnLines(overlay)).toHaveLength(1);
+    expect((overlay.harnessState().counts as Record<string, number>).pulses).toBe(1);
+    overlay.destroy();
+  });
+});

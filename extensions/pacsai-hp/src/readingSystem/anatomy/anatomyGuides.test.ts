@@ -4,6 +4,8 @@ import {
   imageBounds,
   PARALLEL_DEG,
   planeOnView,
+  segmentOnView,
+  toCanvas,
   viewNormal,
   worldAt,
   type ViewPlane,
@@ -135,5 +137,53 @@ describe("the skull's midline on a view (RS-36, contract 1.22's brief)", () => {
     expect(planeOnView(view([1, 0, 0], [0, 1, 0], [0, 0, 20]), MIDLINE, grid)).toEqual({
       kind: 'off',
     });
+  });
+});
+
+describe('a measured line on a view (RS-36, contract 1.11 canonical line)', () => {
+  // The septum's point and its foot on the plane, on one axial slice at z = 35 mm (made up).
+  const ENDS: [Vec3, Vec3] = [
+    [2.4, -29.3, 35],
+    [0, -29.5, 35],
+  ];
+  const at = (z: number) => view([1, 0, 0], [0, 1, 0], [0, 0, z]);
+
+  it('projects a world point onto the canvas, with how far it lies off the view', () => {
+    const p = toCanvas(AXIAL, [10, -20, 3])!;
+    close([p.x, p.y, p.off], [60, 30, 3]);
+    // On a coronal view (rows down along -z), off is along its normal (x step × y step = +y).
+    const q = toCanvas(CORONAL, [0, 4, 10])!;
+    close([q.x, q.y, q.off], [50, 40, 4]);
+  });
+
+  it('draws the line on the slice it was measured on, within half a slice of both ends, and nowhere else', () => {
+    const seg = segmentOnView(at(35), ENDS, 2.5)!;
+    close(seg.from, [52.4, 20.7]);
+    close(seg.to, [50, 20.5]);
+    // Half a 5 mm slice away still holds both ends; a whole slice away does not.
+    expect(segmentOnView(at(37.5), ENDS, 2.5)).not.toBeNull();
+    expect(segmentOnView(at(40), ENDS, 2.5)).toBeNull();
+    expect(segmentOnView(at(30), ENDS, 2.5)).toBeNull();
+    // A line across slices: drawn only where the view is within half a slice of both its ends.
+    const across: [Vec3, Vec3] = [
+      [2, -29, 34],
+      [0, -29, 36],
+    ];
+    expect(segmentOnView(at(35), across, 1)).not.toBeNull();
+    expect(segmentOnView(at(35), across, 0.5)).toBeNull();
+  });
+
+  it('draws it on a tilted series too, where the slice holds both ends', () => {
+    const tilt = rad(27);
+    const tilted = view([1, 0, 0], [0, Math.cos(tilt), Math.sin(tilt)], [0, -29.4, 35]);
+    expect(segmentOnView(tilted, ENDS, 2.5)).not.toBeNull();
+    // Moved 5 mm along its own normal: off.
+    const n = viewNormal(tilted)!;
+    const moved = view(
+      [1, 0, 0],
+      [0, Math.cos(tilt), Math.sin(tilt)],
+      [5 * n[0], -29.4 + 5 * n[1], 35 + 5 * n[2]]
+    );
+    expect(segmentOnView(moved, ENDS, 2.5)).toBeNull();
   });
 });

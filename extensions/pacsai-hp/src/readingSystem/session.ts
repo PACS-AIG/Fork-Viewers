@@ -44,6 +44,8 @@ import { platformGunzip } from './anatomy/nifti';
 import type { RsMode } from './rsContract';
 import { createRsClient, normalizeBase } from './rsClient';
 import { createRsController, type RsController } from './rsController';
+import { measuredLines } from './rsMeasurements';
+import type { RsEvidenceView } from './rsContract';
 import { freshId, type RsSelection } from './rsEvents';
 import { createRsHost, type RsHost } from './rsHost';
 import { createRefineBarHost, type RefineBarHost } from './refine/refineBarHost';
@@ -162,6 +164,18 @@ let enteredStudy: string | null = null;
 /** The reader's anatomy layer settings, in this browser. */
 export const ANATOMY_SETTINGS_KEY = 'pacsai.anatomyLayers';
 
+/** The evidence view's measured lines (reported and kept out of the report), as the overlay draws them. */
+export function overlayLines(ev: RsEvidenceView | null | undefined) {
+  return measuredLines(ev).map(m => ({
+    key: m.key,
+    label: m.label,
+    ends: m.line.ends,
+    seriesUID: m.line.seriesUID,
+    frameOfReferenceUID: m.line.frameOfReferenceUID,
+    sopInstanceUID: m.line.sopInstanceUID,
+  }));
+}
+
 /** What the pane needs of the reading dock: its report column and its lifetime. */
 export interface DockForReadingSystem {
   reportColumn: () => HTMLElement;
@@ -226,7 +240,14 @@ function ensureController(win: Window, cfg: ReadingSystemConfig): RsController {
     clearTimer: handle => win.clearTimeout(handle as number),
     isHidden: () => win.document.hidden === true,
     studyRef: studyRefFor,
-    onSelect: s => selectionListeners.forEach(l => l(s)),
+    onSelect: s => {
+      selectionListeners.forEach(l => l(s));
+      // A sentence whose finding was measured along a line brings the line into view; it opens
+      // nothing (invariant 16).
+      if (s.entryId) {
+        anatomy?.showMeasuredLine(s.entryId);
+      }
+    },
   });
   // The anatomy belongs to a served study: read once the pane is ready for it,
   // let go when the study is not served or the pane leaves.
@@ -234,6 +255,8 @@ function ensureController(win: Window, cfg: ReadingSystemConfig): RsController {
   const a = anatomy;
   offAnatomyFollow = c.subscribe(() => {
     const phase = c.getSnapshot().phase;
+    // The study's measured lines follow its evidence view (none while it has none).
+    a.setMeasuredLines(overlayLines(c.getSnapshot().docs?.evidence));
     if (phase === 'ready' && enteredStudy) {
       a.enter(enteredStudy);
     } else if (phase === 'not_served' || phase === 'idle') {

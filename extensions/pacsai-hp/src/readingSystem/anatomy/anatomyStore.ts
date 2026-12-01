@@ -340,15 +340,37 @@ export interface AnatomySkullPlane {
   shape: [number, number, number] | null;
 }
 
-/** Where a selected structure is: for the navigator. */
+/**
+ * A number's measured line, from the study's evidence view (contract 1.11's
+ * canonical line, D-293): drawn on the views of its series or its frame of
+ * reference where it was measured, labelled ("2 mm R"). Keyed by its entry.
+ */
+export interface AnatomyLine {
+  key: string;
+  label: string;
+  /** Its two ends, LPS mm. */
+  ends: [Vec3, Vec3];
+  seriesUID: string;
+  frameOfReferenceUID: string;
+  /** The instance both ends lie on, or null when the line crosses slices. */
+  sopInstanceUID: string | null;
+}
+
+/** A navigator target's key for a measured line (its entry after it), apart from the structures'. */
+export const LINE_TARGET = 'line:';
+
+/** Where a selected structure is, or a measured line: for the navigator. */
 export interface AnatomyTarget {
   key: string;
   seriesUID: string;
   /**
    * A point inside it on its largest slice (its largest piece's deepest
-   * pixel there), in the viewer's world (LPS mm).
+   * pixel there), in the viewer's world (LPS mm); a line's midpoint.
    */
   point: Vec3;
+  /** A line's: its frame of reference (another series of it may show it) and its instance, when it has one. */
+  frameOfReferenceUID?: string | null;
+  instance?: string | null;
 }
 
 export interface AnatomyClient {
@@ -406,6 +428,16 @@ export interface AnatomyStore {
    * first); null while the midline is off or there is none.
    */
   skullPlaneFor(seriesUID: string, frameOfReferenceUID: string | null): AnatomySkullPlane | null;
+  /** The study's measured lines (the session's, from the evidence view): replaces the last set. */
+  setMeasuredLines(lines: AnatomyLine[]): void;
+  /** The measured lines to draw on a view of this series: its own, and those of its frame of reference. */
+  measuredLinesFor(seriesUID: string, frameOfReferenceUID: string | null): AnatomyLine[];
+  /**
+   * Bring an entry's measured line into view (its instance on a stack, its
+   * midpoint on a volume), with the landing ring; opens nothing. Answers
+   * whether it has a line and a navigator took it.
+   */
+  showMeasuredLine(key: string): boolean;
   /** The structures under a world point (LPS mm) of a series, topmost first. */
   structuresAt(seriesUID: string, world: Vec3): AnatomyStructure[];
   /** The overlay's verdict on a series' images against its grid. */
@@ -539,6 +571,10 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
   let doc: RsAnatomy | null = null;
   let generation = 0;
   let navigate: ((target: AnatomyTarget) => boolean) | null = null;
+  // The study's measured lines (the evidence view's, set by the session): not the anatomy
+  // document's, so they outlive its reads and are drawn on a study without anatomy too.
+  let lines: AnatomyLine[] = [];
+  let linesKey = '';
   // `<series>/<task>` -> the loaded layer.
   const loaded = new Map<string, LoadedLayer>();
   const fits = new Map<string, GridFit>();
@@ -554,6 +590,8 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
     jumpMisses: 0,
     surfaceFiles: 0,
     refusedSurfaces: 0,
+    lineJumps: 0,
+    lineMisses: 0,
   };
   // `<series>/<task>` -> its surfaces once read; the series whose surfaces are being read.
   const surfaceMeshes = new Map<string, SurfaceMesh[]>();
@@ -1214,6 +1252,45 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
       }
       return rs ?? null;
     },
+    setMeasuredLines(next) {
+      const list = Array.isArray(next) ? next : [];
+      const key = JSON.stringify(list.map(l => [l.key, l.label, l.ends, l.seriesUID]));
+      if (key === linesKey) {
+        return;
+      }
+      lines = list;
+      linesKey = key;
+      set({});
+    },
+    measuredLinesFor(seriesUID, frameOfReferenceUID) {
+      return lines.filter(
+        l =>
+          l.seriesUID === seriesUID ||
+          (frameOfReferenceUID !== null && l.frameOfReferenceUID === frameOfReferenceUID)
+      );
+    },
+    showMeasuredLine(key) {
+      const line = lines.find(l => l.key === key);
+      if (!line) {
+        return false;
+      }
+      const [a, b] = line.ends;
+      counts.lineJumps++;
+      // Without the overlay (no viewports yet) nothing can take it: a miss.
+      const went = navigate
+        ? navigate({
+            key: `${LINE_TARGET}${line.key}`,
+            seriesUID: line.seriesUID,
+            point: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2],
+            frameOfReferenceUID: line.frameOfReferenceUID,
+            instance: line.sopInstanceUID,
+          })
+        : false;
+      if (!went) {
+        counts.lineMisses++;
+      }
+      return went;
+    },
     skullPlaneFor(seriesUID, frameOfReferenceUID) {
       if (!doc || !state.settings.midline) {
         return null;
@@ -1331,6 +1408,7 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
         selectedSlices: sel?.slices ?? null,
         spotlight: Boolean(findStructure(state.hovered ?? state.selected)?.visible),
         notes: state.notes.length,
+        lines: lines.map(l => ({ key: l.key, label: l.label })),
         counts: { ...counts },
       };
     },
