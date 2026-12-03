@@ -24,6 +24,7 @@ import RequestTypes from '@cornerstonejs/core/enums/RequestType';
 import initWADOImageLoader from './initWADOImageLoader';
 import initCornerstoneTools from './initCornerstoneTools';
 import needsHalfFloatTextures from './utils/needsHalfFloatTextures';
+import hideUnfilterableNorm16 from './utils/hideUnfilterableNorm16';
 
 import { connectToolsToMeasurementService } from './initMeasurementService';
 import initCineService from './initCineService';
@@ -67,16 +68,25 @@ export default async function init({
   // For debugging e2e tests that are failing on CI
   cornerstone.setUseCPURendering(Boolean(appConfig.useCPURendering));
 
-  // A browser that cannot filter 32-bit float textures (a Firefox 161 seen
-  // without OES_texture_float_linear; Firefox has no EXT_texture_norm16 either)
-  // drew every CT stack as flat grey. preferSizeOverAccuracy lets vtk.js use
-  // half-float textures there, which always filter. Volume viewports (MPR) are
-  // not covered: Cornerstone turns half floats off for their textures.
-  if (!cornerstone.getShouldUseCPURendering() && needsHalfFloatTextures()) {
-    cornerstone.setPreferSizeOverAccuracy(true);
-    console.warn(
-      '[pacsai] OES_texture_float_linear is unavailable: images use half-float textures'
-    );
+  // A 16-bit image in a texture WebGL2 cannot filter draws as one flat grey:
+  // every pixel samples as 0. Firefox 159+ offers EXT_texture_norm16 but cannot
+  // filter its formats, so it is hidden there and vtk.js uses float textures,
+  // stacks and volumes alike. Where 32-bit floats cannot be filtered either,
+  // preferSizeOverAccuracy gives stacks half floats, which always filter;
+  // volumes (MPR) are not covered by that: Cornerstone turns half floats off
+  // for their textures.
+  if (!cornerstone.getShouldUseCPURendering()) {
+    if (hideUnfilterableNorm16()) {
+      console.warn(
+        '[pacsai] EXT_texture_norm16 textures cannot be filtered here: images use float textures'
+      );
+    }
+    if (needsHalfFloatTextures()) {
+      cornerstone.setPreferSizeOverAccuracy(true);
+      console.warn(
+        '[pacsai] OES_texture_float_linear is unavailable: images use half-float textures'
+      );
+    }
   }
 
   cornerstone.setConfiguration({

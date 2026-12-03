@@ -1,8 +1,9 @@
 /**
  * Whether this browser can draw 16-bit images only from half-float textures.
  *
- * Firefox has no EXT_texture_norm16, so vtk.js uploads 16-bit images as float
- * textures, and an image whose values pass ±2048 (any CT) as 32-bit floats.
+ * Without EXT_texture_norm16 (or where hideUnfilterableNorm16 hid it), vtk.js
+ * uploads 16-bit images as float textures, and an image whose values pass
+ * ±2048 (any CT) as 32-bit floats.
  * WebGL2 filters a 32-bit float texture only with OES_texture_float_linear.
  * Where that extension is missing, the LINEAR-filtered texture is incomplete,
  * every pixel samples as 0, and a CT draws as one flat grey (0 HU through the
