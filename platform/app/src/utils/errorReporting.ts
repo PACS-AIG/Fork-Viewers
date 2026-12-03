@@ -11,10 +11,11 @@
  * ErrorBoundary instance listened for these itself, silenced them in the
  * console and logged them at debug level only.
  *
- * The toast's line is ui-next's errorSummary: the error's own words; a thrown
- * value that is not an error is named by its type and keys, never its values.
+ * The toast's line is ui-next's errorSummary: the error's own words; a failed
+ * request by what it asked for and how it failed; any other thrown value that
+ * is not an error by its type and keys, never its values.
  */
-import { errorSummary } from '@ohif/ui-next';
+import { errorSummary, isCancelledRequest } from '@ohif/ui-next';
 
 export type ErrorToast = {
   title: string;
@@ -38,7 +39,8 @@ const isAbort = (error: unknown) =>
  * marked handled (as the boundaries did, so the browser does not report it a
  * second time), logged (console.error) and toasted, unless the same summary
  * was toasted in the last 30 s or any toast in the last 3 s. Logged, not
- * toasted: a cancelled request (AbortError). Only silenced, as before: an
+ * toasted: a cancelled request (an AbortError, or an XMLHttpRequest that was
+ * aborted). Only silenced, as before: an
  * `error` event without an error object (the browser's ResizeObserver loop
  * notice, a cross-origin "Script error."). Returns the uninstall.
  */
@@ -56,7 +58,7 @@ export function installUncaughtErrorReporting({
 
   const report = (label: string, error: unknown) => {
     console.error(`[viewer] ${label}; the viewer kept running:`, error);
-    if (isAbort(error)) {
+    if (isAbort(error) || isCancelledRequest(error)) {
       return;
     }
     const message = errorSummary(error);

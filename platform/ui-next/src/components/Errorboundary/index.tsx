@@ -1,5 +1,5 @@
 import { ErrorBoundary } from './ErrorBoundary';
 import { RenderErrorCard } from './RenderErrorCard';
-import { describeError, errorSummary } from './errorText';
+import { describeError, errorSummary, isCancelledRequest } from './errorText';
 
-export { ErrorBoundary, RenderErrorCard, describeError, errorSummary };
+export { ErrorBoundary, RenderErrorCard, describeError, errorSummary, isCancelledRequest };

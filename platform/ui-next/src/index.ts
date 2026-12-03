@@ -84,6 +84,7 @@ import {
   ErrorBoundary,
   RenderErrorCard,
   errorSummary,
+  isCancelledRequest,
   Header,
   ViewportActionButton,
   PatientInfo,
@@ -117,6 +118,7 @@ export {
   ErrorBoundary,
   RenderErrorCard,
   errorSummary,
+  isCancelledRequest,
   // components
   Button,
   Dialog,
