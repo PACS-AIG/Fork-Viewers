@@ -1259,6 +1259,14 @@ class CornerstoneViewportService extends PubSubService implements IViewportServi
     viewport: Types.IStackViewport | Types.IVolumeViewport,
     presentations: Presentations = {}
   ): void {
+    // The layout can remove a viewport while its stack loads (a protocol or
+    // layout change before the first image arrives). It has no renderer left
+    // to fit ("vtkCamera is null"), and the id's pending-fit flag belongs to
+    // whichever viewport holds that id now.
+    if (this.getCornerstoneViewport(viewport.id) !== viewport) {
+      return;
+    }
+
     if (presentations?.positionPresentation?.viewPresentation) {
       this.viewportsNeedingInitialFit.delete(viewport.id);
       return;
