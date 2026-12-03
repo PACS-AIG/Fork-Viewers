@@ -1,6 +1,11 @@
-import { VolumeViewport, metaData, utilities } from '@cornerstonejs/core';
+import {
+  VolumeViewport,
+  getEnabledElementByViewportId,
+  metaData,
+  utilities,
+} from '@cornerstonejs/core';
 import { IStackViewport, IVolumeViewport } from '@cornerstonejs/core/types';
-import { AnnotationDisplayTool, drawing } from '@cornerstonejs/tools';
+import { AnnotationDisplayTool, drawing, utilities as toolsUtilities } from '@cornerstonejs/tools';
 import { guid, b64toBlob } from '@ohif/core/src/utils';
 import OverlayPlaneModuleProvider from './OverlayPlaneModuleProvider';
 
@@ -33,6 +38,12 @@ class ImageOverlayViewerTool extends AnnotationDisplayTool {
    * when updating the overlay for this tool to use for displaying data.
    */
   public static addOverlayPlaneModule = OverlayPlaneModuleProvider.add;
+
+  /** Overlay metadata being rendered to data URLs, with the viewports waiting to draw it. */
+  private _pendingOverlays = new WeakMap<object, Set<string>>();
+
+  /** Overlay metadata that could not be rendered: not retried on every pass. */
+  private _failedOverlays = new WeakSet<object>();
 
   constructor(
     toolProps = {},
@@ -69,7 +80,7 @@ class ImageOverlayViewerTool extends AnnotationDisplayTool {
     const overlays = overlayMetadata?.overlays;
 
     // no overlays
-    if (!overlays?.length) {
+    if (!overlays?.length || this._failedOverlays.has(overlayMetadata)) {
       return;
     }
 
@@ -82,21 +93,60 @@ class ImageOverlayViewerTool extends AnnotationDisplayTool {
     // Will clear cached stat data when the overlay data changes
     ImageOverlayViewerTool.addOverlayPlaneModule(imageId, overlayMetadata);
 
-    this._getCachedStat(imageId, overlayMetadata, this.configuration.fillColor).then(cachedStat => {
-      // `_getCachedStat` resolves on a later microtask, by which point this viewport
-      // may have been torn down (a layout/stage change that disabled the element while
-      // overlays were still pending). Without a VTK renderer the worldToCanvas calls in
-      // `_renderOverlay` log "No renderer found for the viewport" — bail quietly instead.
-      if (typeof viewport.getRenderer === 'function' && !viewport.getRenderer()) {
-        return;
-      }
-      cachedStat.overlays.forEach(overlay => {
-        this._renderOverlay(enabledElement, svgDrawingHelper, overlay);
-      });
-    });
+    // Draw only within this pass: svgDrawingHelper belongs to it. After the
+    // pass, Cornerstone has swept the nodes nobody touched, and the viewport
+    // may have been re-enabled under the same id with a new SVG layer (a stage
+    // or layout change): a later draw put the overlay in the old layer while
+    // the node cache filed it under the new one, and the next sweep threw "The
+    // node to be removed is not a child of this node". Overlays not yet
+    // rendered to data URLs are rendered first; the viewport then draws again.
+    if (!this._overlaysReady(overlayMetadata)) {
+      this._renderOverlaysThenRedraw(imageId, overlayMetadata, viewport.id);
+      return false;
+    }
 
-    return true;
+    let rendered = false;
+    overlayMetadata.overlays.forEach(overlay => {
+      if (overlay.dataUrl) {
+        rendered = this._renderOverlay(enabledElement, svgDrawingHelper, overlay) || rendered;
+      }
+    });
+    return rendered;
   };
+
+  /** Whether every overlay with pixel data has its data URL. */
+  private _overlaysReady(overlayMetadata): boolean {
+    return overlayMetadata.overlays.every(overlay => !overlay.pixelData || overlay.dataUrl);
+  }
+
+  /**
+   * Renders the overlays to data URLs, once however many viewports ask, then
+   * asks each of those viewports to draw again. By id: a viewport re-created
+   * meanwhile has a new element and SVG layer.
+   */
+  private _renderOverlaysThenRedraw(imageId: string, overlayMetadata, viewportId: string): void {
+    const waiting = this._pendingOverlays.get(overlayMetadata);
+    if (waiting) {
+      waiting.add(viewportId);
+      return;
+    }
+    const viewportIds = new Set([viewportId]);
+    this._pendingOverlays.set(overlayMetadata, viewportIds);
+    this._getCachedStat(imageId, overlayMetadata, this.configuration.fillColor)
+      .catch(error => {
+        this._failedOverlays.add(overlayMetadata);
+        console.warn('Image overlay could not be rendered', imageId, error);
+      })
+      .finally(() => {
+        this._pendingOverlays.delete(overlayMetadata);
+        viewportIds.forEach(id => {
+          const element = getEnabledElementByViewportId(id)?.viewport?.element;
+          if (element) {
+            toolsUtilities.triggerAnnotationRender(element);
+          }
+        });
+      });
+  }
 
   /**
    * Render to DOM
@@ -210,7 +260,8 @@ class ImageOverlayViewerTool extends AnnotationDisplayTool {
           };
         })
     );
-    overlayMetadata.overlays = overlays;
+    // An overlay whose pixel data could not be had maps to undefined: drop it.
+    overlayMetadata.overlays = overlays.filter(Boolean);
 
     return overlayMetadata;
   }
