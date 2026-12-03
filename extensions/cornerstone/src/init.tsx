@@ -23,6 +23,7 @@ import RequestTypes from '@cornerstonejs/core/enums/RequestType';
 
 import initWADOImageLoader from './initWADOImageLoader';
 import initCornerstoneTools from './initCornerstoneTools';
+import needsHalfFloatTextures from './utils/needsHalfFloatTextures';
 
 import { connectToolsToMeasurementService } from './initMeasurementService';
 import initCineService from './initCineService';
@@ -65,6 +66,18 @@ export default async function init({
 
   // For debugging e2e tests that are failing on CI
   cornerstone.setUseCPURendering(Boolean(appConfig.useCPURendering));
+
+  // A browser that cannot filter 32-bit float textures (a Firefox 161 seen
+  // without OES_texture_float_linear; Firefox has no EXT_texture_norm16 either)
+  // drew every CT stack as flat grey. preferSizeOverAccuracy lets vtk.js use
+  // half-float textures there, which always filter. Volume viewports (MPR) are
+  // not covered: Cornerstone turns half floats off for their textures.
+  if (!cornerstone.getShouldUseCPURendering() && needsHalfFloatTextures()) {
+    cornerstone.setPreferSizeOverAccuracy(true);
+    console.warn(
+      '[pacsai] OES_texture_float_linear is unavailable: images use half-float textures'
+    );
+  }
 
   cornerstone.setConfiguration({
     ...cornerstone.getConfiguration(),
