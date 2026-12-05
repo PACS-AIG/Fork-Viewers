@@ -14,11 +14,16 @@
  *   - Front view, Enlarge (over the images, beside the pane, so the toggles
  *     stay at hand; in the viewer's grid, over the whole grid, as a double
  *     click on the model does: Anatomy3DViewport) and close.
+ *   - Surfaces or Volume (ct-analysis-system D-386, WeiWei, 5 Dec 2026): the
+ *     series' own CT drawn as a volume, read only when the reader asks
+ *     (anatomyVolumeSource), through a preset, the table hidden until asked
+ *     for, soft shadows on request. In the volume the surfaces stand aside:
+ *     the structure in the spotlight alone is drawn inside it.
  *
- * Display surfaces only: never a measurement, never in OHIF's segmentation
- * panel or a SEG.
+ * Display only: never a measurement, never in OHIF's segmentation panel or a
+ * SEG, never written anywhere.
  */
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { SceneLook, SurfaceScene } from './anatomy3dScene';
 import {
   isContainerTask,
@@ -26,6 +31,8 @@ import {
   type AnatomyStore,
   type AnatomyTask,
 } from './anatomyStore';
+import { DEFAULT_LOOK, volumeStatusLine, type VolumeState } from './anatomyVolume';
+import type { VolumeSource } from './anatomyVolumeSource';
 
 /** Makes the scene in a container (null: the page draws no WebGL). */
 export type SceneFactory = (container: HTMLElement) => Promise<SurfaceScene | null>;
@@ -36,6 +43,12 @@ let sceneFactory: SceneFactory = vtkScene;
 /** Another way to make the scene (the unit tests' stand-in); null puts vtk.js back. */
 export function setSceneFactory(factory: SceneFactory | null): void {
   sceneFactory = factory ?? vtkScene;
+}
+
+let volumeSource: VolumeSource | null = null;
+/** The session's volume source (null: the page has none, so no volume is offered). */
+export function setVolumeSource(source: VolumeSource | null): void {
+  volumeSource = source;
 }
 
 /** Every other structure's opacity while one is in the spotlight. */
@@ -88,6 +101,26 @@ export function looksFor(snap: AnatomySnapshot, series: number, keys: string[]):
     };
   });
 }
+
+/**
+ * In the volume, the surfaces stand aside: only the structure in the spotlight
+ * (as the tab shows it) is drawn, solid, inside the volume.
+ */
+export function volumeLooksFor(snap: AnatomySnapshot, series: number, keys: string[]): SceneLook[] {
+  const lit = snap.hovered ?? snap.selected;
+  return looksFor(snap, series, keys).map(l => ({
+    ...l,
+    visible: l.visible && l.key === lit,
+    opacity: 1,
+  }));
+}
+
+export type View3DMode = 'surfaces' | 'volume';
+
+const noSubscribe = () => () => {};
+const noVersion = () => 0;
+/** No volume yet: one object, so the view's effects do not see a new one at every render. */
+const IDLE: VolumeState = { status: 'idle' };
 
 /** What the view says about its series' surfaces. */
 export function surfaceStatusLine(tasks: AnatomyTask[]): string {
@@ -142,6 +175,39 @@ export function Anatomy3DView({
   const scene = useRef<SurfaceScene | null>(null);
   // 'failed': the scene's code could not be loaded (the network, or an older page after a deploy).
   const [webgl, setWebgl] = useState<'pending' | 'yes' | 'no' | 'failed'>('pending');
+  // Surfaces until the reader asks for the volume, each time a view opens: a thin series is hundreds of MB.
+  const [mode, setMode] = useState<View3DMode>('surfaces');
+  const source = volumeSource;
+  // Bumps when a volume is read, built or redrawn in place (the table), and when the look changes.
+  const volumeVersion = useSyncExternalStore(
+    source?.subscribe ?? noSubscribe,
+    source?.version ?? noVersion,
+    source?.version ?? noVersion
+  );
+  const seriesGrid = store.seriesGrid(series);
+  const seriesUID = seriesGrid?.seriesUID ?? null;
+  const vstate: VolumeState = source && seriesUID ? source.state(seriesUID) : IDLE;
+  const presets = source?.presets() ?? [];
+  const look = source?.look() ?? DEFAULT_LOOK;
+  const presetName = presets.some(p => p.name === look.preset)
+    ? look.preset
+    : (presets[0]?.name ?? look.preset);
+  // Asked of the scene once it is made: whether it draws volumes, and how long their textures may be.
+  const limits = useMemo(
+    () => (webgl === 'yes' ? (scene.current?.volumeLimits() ?? null) : null),
+    [webgl]
+  );
+  const volumeWhy =
+    !source || !seriesGrid
+      ? "the viewer's images of this series are not at hand"
+      : limits && !limits.webgl2
+        ? 'it needs WebGL 2, which this browser does not give'
+        : !presets.length
+          ? 'the viewer has no volume presets'
+          : null;
+  const canVolume = webgl === 'yes' && !volumeWhy;
+  // The look last given to the scene, so a hover does not remake its functions.
+  const lookGiven = useRef<string | null>(null);
 
   useEffect(() => store.openSurfaces(series), [store, series]);
 
@@ -173,6 +239,23 @@ export function Anatomy3DView({
     };
   }, []);
 
+  // The volume is read when the reader asks for it (once a series, for every view on the page; a read
+  // that failed is tried again), and again for another study while the view stays on the volume.
+  const openVolume = () => {
+    const g = store.seriesGrid(series);
+    if (canVolume && source && g) {
+      source.open(g.seriesUID, g.grid, limits?.maxDim);
+    }
+  };
+  const idle = vstate.status === 'idle';
+  useEffect(() => {
+    if (mode === 'volume' && idle) {
+      openVolume();
+    }
+    // openVolume reads what these name.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, idle, canVolume, source, store, series, seriesUID, limits]);
+
   // Draw what is read so far, as the tab shows it.
   useEffect(() => {
     const sc = scene.current;
@@ -188,15 +271,46 @@ export function Anatomy3DView({
     }
     const entries = store.surfacesFor(series);
     sc.addMeshes(entries);
+    const keys = entries.map(e => e.key);
     sc.setLooks(
-      looksFor(
-        snap,
-        series,
-        entries.map(e => e.key)
-      )
+      mode === 'volume' ? volumeLooksFor(snap, series, keys) : looksFor(snap, series, keys)
     );
-    harness = { open: true, enlarged, where, webgl: true, ...sc.stats() };
-  }, [snap, webgl, store, series, enlarged, where]);
+    if (vstate.status === 'ready' && source) {
+      sc.setVolume(vstate.volume);
+      const preset = source.preset(presetName);
+      const given = `${vstate.volume.key}|${presetName}|${look.shadows}`;
+      if (preset && lookGiven.current !== given) {
+        lookGiven.current = given;
+        sc.setVolumeLook({ preset, shadows: look.shadows });
+      }
+    } else if (vstate.status === 'idle') {
+      sc.setVolume(null);
+      lookGiven.current = null;
+    }
+    sc.setVolumeVisible(mode === 'volume' && vstate.status === 'ready');
+    harness = {
+      open: true,
+      enlarged,
+      where,
+      webgl: true,
+      mode,
+      ...sc.stats(),
+      volumeSource: source?.harnessState() ?? null,
+    };
+  }, [
+    snap,
+    webgl,
+    store,
+    series,
+    enlarged,
+    where,
+    mode,
+    vstate,
+    source,
+    presetName,
+    look.shadows,
+    volumeVersion,
+  ]);
 
   // The window follows its box's size.
   useEffect(() => {
@@ -216,7 +330,11 @@ export function Anatomy3DView({
       ? 'The 3D view needs WebGL, which this browser does not give.'
       : webgl === 'failed'
         ? 'The 3D view could not be loaded: reload the page to try again.'
-        : surfaceStatusLine(snap.series[series]?.tasks ?? []);
+        : mode === 'volume'
+          ? volumeWhy
+            ? `No volume: ${volumeWhy}.`
+            : volumeStatusLine(vstate)
+          : surfaceStatusLine(snap.series[series]?.tasks ?? []);
   return (
     <div
       className="prs-3d"
@@ -230,6 +348,81 @@ export function Anatomy3DView({
         >
           {status}
         </span>
+        <span
+          className="prs-3d-modes"
+          role="group"
+          aria-label="What the 3D view draws"
+        >
+          <button
+            type="button"
+            className="prs-btn"
+            aria-pressed={mode === 'surfaces'}
+            disabled={webgl !== 'yes'}
+            data-rs-anatomy-3d-mode="surfaces"
+            title="The structures' display surfaces"
+            onClick={() => setMode('surfaces')}
+          >
+            Surfaces
+          </button>
+          <button
+            type="button"
+            className="prs-btn"
+            aria-pressed={mode === 'volume'}
+            disabled={!canVolume}
+            data-rs-anatomy-3d-mode="volume"
+            title={
+              volumeWhy && webgl === 'yes'
+                ? `No volume: ${volumeWhy}`
+                : "The series' own CT, drawn as a volume (its images are read when you ask)"
+            }
+            onClick={() => {
+              setMode('volume');
+              openVolume();
+            }}
+          >
+            Volume
+          </button>
+        </span>
+        {mode === 'volume' && canVolume && source ? (
+          <>
+            <select
+              className="prs-3d-preset"
+              aria-label="How the volume is coloured"
+              data-rs-anatomy-3d-preset=""
+              value={presetName}
+              onChange={e => source.setLook({ preset: e.target.value })}
+            >
+              {presets.map(p => (
+                <option
+                  key={p.name}
+                  value={p.name}
+                >
+                  {p.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="prs-btn"
+              aria-pressed={look.table}
+              data-rs-anatomy-3d-table=""
+              title="The table, its pad and anything else outside the body: hidden until shown"
+              onClick={() => source.setLook({ table: !look.table })}
+            >
+              Table
+            </button>
+            <button
+              type="button"
+              className="prs-btn"
+              aria-pressed={look.shadows}
+              data-rs-anatomy-3d-shadows=""
+              title="Soft shadows (ambient occlusion): deeper, slower to turn"
+              onClick={() => source.setLook({ shadows: !look.shadows })}
+            >
+              Soft shadows
+            </button>
+          </>
+        ) : null}
         <button
           type="button"
           className="prs-btn"
@@ -278,7 +471,9 @@ export function Anatomy3DView({
         {inViewport && onEnlarge
           ? `Drag to turn, scroll to zoom, double-click to ${enlarged ? 'go back' : 'enlarge'}. `
           : 'Drag to turn, scroll to zoom. '}
-        Display surfaces only: never for measuring.
+        {mode === 'volume'
+          ? 'Display volume only: never for measuring.'
+          : 'Display surfaces only: never for measuring.'}
       </div>
     </div>
   );

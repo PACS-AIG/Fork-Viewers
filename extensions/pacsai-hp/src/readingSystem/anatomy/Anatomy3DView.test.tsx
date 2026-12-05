@@ -6,17 +6,21 @@ import { gunzipSync, gzipSync } from 'zlib';
 import type { RsController, RsSnapshot } from '../rsController';
 import { createRsHost } from '../rsHost';
 import { makeEvidence, makeInbox, makeReport, makeVersions } from '../testDocs';
-import type { SceneLook, SurfaceScene } from './anatomy3dScene';
+import type { SceneLook, SceneVolumeLook, SurfaceScene } from './anatomy3dScene';
 import {
   CONTAINER_OPACITY,
   OTHERS_OPACITY,
   anatomy3dHarness,
   looksFor,
   setSceneFactory,
+  setVolumeSource,
   surfaceStatusLine,
+  volumeLooksFor,
   wrapsOthers,
   type SceneFactory,
 } from './Anatomy3DView';
+import type { DisplayVolume, VolumePreset } from './anatomyVolume';
+import { createVolumeSource, type VolumeSourceDeps } from './anatomyVolumeSource';
 import { Anatomy3DViewport } from './Anatomy3DViewport';
 import { createAnatomy3dCell, type Anatomy3dCell } from './anatomy3dCell';
 import { readAnatomy } from './anatomyContract';
@@ -32,9 +36,11 @@ import {
   CAVITIES,
   GRID,
   ORGANS,
+  SERIES,
   STUDY,
   VERTEBRAE,
   fakeViewerServices,
+  gridImages,
   makeAnatomyDoc,
   makeNifti,
   makeSurfaces,
@@ -179,13 +185,18 @@ function mount(
 }
 
 /** Stand-in scenes: what each was given, and whether it was let go. */
-function fakeScenes(webgl = true) {
+function fakeScenes(webgl = true, webgl2 = true) {
   const made: Array<{
     container: HTMLElement;
     meshes: Map<string, number>;
     looks: Map<string, SceneLook>;
     resets: number;
     disposed: boolean;
+    volume: DisplayVolume | null;
+    volumeRevision: number;
+    volumeLook: SceneVolumeLook | null;
+    volumeLooks: number;
+    volumeVisible: boolean;
   }> = [];
   const factory: SceneFactory = async container => {
     if (!webgl) {
@@ -197,12 +208,27 @@ function fakeScenes(webgl = true) {
       looks: new Map<string, SceneLook>(),
       resets: 0,
       disposed: false,
+      volume: null as DisplayVolume | null,
+      volumeRevision: -1,
+      volumeLook: null as SceneVolumeLook | null,
+      volumeLooks: 0,
+      volumeVisible: false,
     };
     made.push(rec);
     const scene: SurfaceScene = {
       addMeshes: ms =>
         ms.forEach(m => rec.meshes.has(m.key) || rec.meshes.set(m.key, m.triangles.length / 3)),
       setLooks: ls => ls.forEach(l => rec.looks.set(l.key, l)),
+      setVolume: v => {
+        rec.volume = v;
+        rec.volumeRevision = v ? v.revision : -1;
+      },
+      setVolumeLook: l => {
+        rec.volumeLook = l;
+        rec.volumeLooks++;
+      },
+      setVolumeVisible: v => (rec.volumeVisible = v),
+      volumeLimits: () => ({ webgl2, maxDim: webgl2 ? 2048 : 0 }),
       resetView: () => rec.resets++,
       resize: () => {},
       dispose: () => (rec.disposed = true),
@@ -213,6 +239,16 @@ function fakeScenes(webgl = true) {
           visibleActors: shown.length,
           triangles: [...rec.meshes.values()].reduce((n, t) => n + t, 0),
           visibleTriangles: shown.reduce((n, l) => n + (rec.meshes.get(l.key) ?? 0), 0),
+          volume: rec.volume
+            ? {
+                visible: rec.volumeVisible,
+                dims: rec.volume.plan.dims,
+                revision: rec.volumeRevision,
+                preset: rec.volumeLook?.preset.name ?? null,
+                mip: Boolean(rec.volumeLook?.preset.mip),
+                shadows: Boolean(rec.volumeLook?.shadows),
+              }
+            : null,
         };
       },
     };
@@ -228,6 +264,7 @@ const look = (rec: { looks: Map<string, SceneLook> }, key: string) => {
 
 afterEach(() => {
   setSceneFactory(null);
+  setVolumeSource(null);
   document.body.innerHTML = '';
 });
 
@@ -864,5 +901,275 @@ describe("the Anatomy tab's 3D view (RS-36, contract 1.17)", () => {
     const whole = { left: 8, top: 8, width: 1584, height: 884 };
     expect(overlayRect({ left: 300, right: 1350, top: 60, bottom: 900 }, win)).toEqual(whole);
     expect(overlayRect({ left: 1200, right: 1600, top: 760, bottom: 900 }, win)).toEqual(whole);
+  });
+});
+
+/** Two of Cornerstone's presets, as its VIEWPORT_PRESETS give them. */
+const PRESETS: VolumePreset[] = [
+  {
+    name: 'CT-AAA',
+    gradientOpacity: '4 0 1 255 1',
+    specularPower: '10',
+    scalarOpacity:
+      '12 -3024 0 143.556 0 166.222 0.686275 214.389 0.696078 419.736 0.833333 3071 0.803922',
+    specular: '0.2',
+    shade: '1',
+    ambient: '0.1',
+    colorTransfer:
+      '24 -3024 0 0 0 143.556 0.615686 0.356863 0.184314 166.222 0.882353 0.603922 0.290196 214.389 1 1 1 419.736 1 0.937033 0.954531 3071 0.827451 0.658824 1',
+    diffuse: '0.9',
+    interpolation: '1',
+  },
+  {
+    name: 'CT-Bone',
+    gradientOpacity: '4 0 1 255 1',
+    specularPower: '10',
+    scalarOpacity: '8 -3024 0 -16.4458 0 641.385 0.715686 3071 0.705882',
+    specular: '0.2',
+    shade: '1',
+    ambient: '0.1',
+    colorTransfer:
+      '16 -3024 0 0 0 -16.4458 0.729412 0.254902 0.301961 641.385 0.905882 0.815686 0.552941 3071 1 1 1',
+    diffuse: '0.9',
+    interpolation: '1',
+  },
+];
+
+/**
+ * A volume source over the test grid's series, as the session makes it: its
+ * images read at once (rows 0 to 3 a 40 HU body, row 4 air, row 5 a 100 HU
+ * table), every read counted; `skip` leaves one slice without its image.
+ */
+function volumes(opts: { skip?: number; failFirst?: boolean } = {}) {
+  const planes = gridImages();
+  const ids = planes.map((_, k) => `wadors:image-${k}`);
+  const read: number[] = [];
+  let stored: string | null = null;
+  const hu = (row: number) => (row === GRID.ny - 1 ? 100 : row === GRID.ny - 2 ? -1000 : 40);
+  const deps: VolumeSourceDeps = {
+    imageIdsFor: uid => (uid === SERIES ? ids.filter((_, k) => k !== opts.skip) : null),
+    planeOf: id => planes[ids.indexOf(id)] ?? null,
+    loadImage: async id => {
+      read.push(ids.indexOf(id));
+      if (opts.failFirst && read.length === 1) {
+        throw new Error('the archive answered 503');
+      }
+      return {
+        rows: GRID.ny,
+        columns: GRID.nx,
+        pixels: Uint16Array.from(
+          { length: GRID.nx * GRID.ny },
+          (_, n) => hu(Math.floor(n / GRID.nx)) + 1024
+        ),
+        slope: 1,
+        intercept: -1024,
+      };
+    },
+    storage: { get: () => stored, set: v => (stored = v) },
+    presets: PRESETS,
+  };
+  return { source: createVolumeSource(deps), read, stored: () => stored };
+}
+
+/** The study's 3D view open in the tab. */
+async function openThreeD(s: ReturnType<typeof store>) {
+  const mounted = mount(fakeController(), s);
+  await act(async () => {
+    s.enter(STUDY);
+    await flush();
+  });
+  await act(async () => {
+    fireEvent.click(mounted.column.querySelector('[data-rs-anatomy-3d-open="0"]')!);
+    await flush();
+  });
+  const mode = (m: string) =>
+    mounted.column.querySelector(`[data-rs-anatomy-3d-mode="${m}"]`) as HTMLButtonElement;
+  const status = () => mounted.column.querySelector('[data-rs-anatomy-3d-status]')?.textContent;
+  return { ...mounted, mode, status };
+}
+
+describe("the 3D view's volume (D-386)", () => {
+  it("reads the series only when asked, draws it through the reader's preset, and the surfaces stand aside", async () => {
+    const { made, factory } = fakeScenes();
+    setSceneFactory(factory);
+    const v = volumes();
+    setVolumeSource(v.source);
+    const s = store();
+    const { column, destroy, mode, status } = await openThreeD(s);
+    const scene = made[0];
+    expect(mode('surfaces').getAttribute('aria-pressed')).toBe('true');
+    expect(mode('volume').disabled).toBe(false);
+    // Nothing is read until the reader asks for it.
+    expect(v.read).toEqual([]);
+    expect(column.querySelector('[data-rs-anatomy-3d-preset]')).toBeNull();
+    expect(scene.volumeVisible).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(mode('volume'));
+      await flush();
+    });
+    expect(mode('volume').getAttribute('aria-pressed')).toBe('true');
+    expect(v.read).toEqual([0, 1, 2, 3, 4]);
+    expect(status()).toBe('Volume of 5 images at 2 × 2 × 3 mm');
+    expect(scene.volume?.plan.dims).toEqual([GRID.nx, GRID.ny, GRID.nz]);
+    expect(scene.volumeVisible).toBe(true);
+    expect(scene.volumeLook?.preset.name).toBe('CT-Bone');
+    expect(scene.volumeLook?.shadows).toBe(false);
+    // The surfaces stand aside; the structure pointed at in the tab is drawn, solid, inside the volume.
+    expect(look(scene, '0/total/1')).toEqual([false, 1]);
+    expect(look(scene, '0/total/2')).toEqual([false, 1]);
+    act(() => {
+      fireEvent.mouseEnter(column.querySelector('[data-rs-structure="total/2"]')!);
+    });
+    expect(look(scene, '0/total/2')).toEqual([true, 1]);
+    expect(look(scene, '0/total/1')).toEqual([false, 1]);
+    act(() => {
+      fireEvent.mouseLeave(column.querySelector('[data-rs-structure="total/2"]')!);
+    });
+
+    // The table: drawn as air until shown, in place (the scene told to draw it again).
+    const table = column.querySelector('[data-rs-anatomy-3d-table]') as HTMLButtonElement;
+    expect(table.getAttribute('aria-pressed')).toBe('false');
+    const volume = scene.volume!;
+    const tableVoxel = 4 * GRID.nx * GRID.ny + (GRID.ny - 1) * GRID.nx + 2;
+    expect(volume.values[tableVoxel]).toBe(-1024);
+    expect(volume.values[2]).toBe(40);
+    act(() => {
+      fireEvent.click(table);
+    });
+    expect(table.getAttribute('aria-pressed')).toBe('true');
+    expect(volume.values[tableVoxel]).toBe(100);
+    expect(scene.volumeRevision).toBe(1);
+
+    // The preset and the soft shadows, kept in the browser.
+    const given = scene.volumeLooks;
+    act(() => {
+      fireEvent.change(column.querySelector('[data-rs-anatomy-3d-preset]')!, {
+        target: { value: 'CT-AAA' },
+      });
+    });
+    expect(scene.volumeLook?.preset.name).toBe('CT-AAA');
+    act(() => {
+      fireEvent.click(column.querySelector('[data-rs-anatomy-3d-shadows]')!);
+    });
+    expect(scene.volumeLook?.shadows).toBe(true);
+    expect(scene.volumeLooks).toBe(given + 2);
+    expect(JSON.parse(v.stored()!)).toEqual({ preset: 'CT-AAA', table: true, shadows: true });
+    expect(anatomy3dHarness()).toMatchObject({
+      mode: 'volume',
+      volume: { visible: true, dims: [8, 6, 5], preset: 'CT-AAA', shadows: true },
+      volumeSource: {
+        volumes: [{ status: 'ready', images: 5, table: { voxels: 40, hidden: false } }],
+      },
+    });
+    expect(column.querySelector('.prs-3d-foot')?.textContent).toContain(
+      'Display volume only: never for measuring.'
+    );
+
+    // Back to the surfaces: the volume hidden, the structures drawn as the tab shows them.
+    act(() => {
+      fireEvent.click(mode('surfaces'));
+    });
+    expect(scene.volumeVisible).toBe(false);
+    expect(look(scene, '0/total/1')).toEqual([true, 1]);
+    expect(column.querySelector('[data-rs-anatomy-3d-preset]')).toBeNull();
+    expect(column.querySelector('.prs-3d-foot')?.textContent).toContain(
+      'Display surfaces only: never for measuring.'
+    );
+    // Asked for again, nothing is read again.
+    await act(async () => {
+      fireEvent.click(mode('volume'));
+      await flush();
+    });
+    expect(v.read).toEqual([0, 1, 2, 3, 4]);
+    expect(scene.volumeVisible).toBe(true);
+    destroy();
+  });
+
+  it('offers the volume only where it can be drawn, and says why not', async () => {
+    // No source: the viewer has no images to read (a test page, no cornerstone).
+    const first = fakeScenes();
+    setSceneFactory(first.factory);
+    const a = await openThreeD(store());
+    expect(a.mode('volume').disabled).toBe(true);
+    expect(a.mode('volume').title).toBe(
+      "No volume: the viewer's images of this series are not at hand"
+    );
+    a.destroy();
+
+    // WebGL without its 3D textures.
+    const second = fakeScenes(true, false);
+    setSceneFactory(second.factory);
+    const v = volumes();
+    setVolumeSource(v.source);
+    const b = await openThreeD(store());
+    expect(b.mode('volume').disabled).toBe(true);
+    expect(b.mode('volume').title).toBe(
+      'No volume: it needs WebGL 2, which this browser does not give'
+    );
+    expect(v.read).toEqual([]);
+    b.destroy();
+  });
+
+  it('says why a series has no volume, and draws none', async () => {
+    const { made, factory } = fakeScenes();
+    setSceneFactory(factory);
+    const v = volumes({ skip: 2 });
+    setVolumeSource(v.source);
+    const { destroy, mode, status } = await openThreeD(store());
+    await act(async () => {
+      fireEvent.click(mode('volume'));
+      await flush();
+    });
+    expect(status()).toBe('No volume: 1 of its 5 slices have no image in the viewer.');
+    expect(v.read).toEqual([]);
+    expect(made[0].volume).toBeNull();
+    expect(made[0].volumeVisible).toBe(false);
+    destroy();
+  });
+
+  it('says when the series could not be read, and reads it again when the reader asks again', async () => {
+    const { made, factory } = fakeScenes();
+    setSceneFactory(factory);
+    const v = volumes({ failFirst: true });
+    setVolumeSource(v.source);
+    const { destroy, mode, status } = await openThreeD(store());
+    await act(async () => {
+      fireEvent.click(mode('volume'));
+      await flush();
+    });
+    expect(status()).toBe('The volume could not be read: an image could not be read.');
+    expect(made[0].volumeVisible).toBe(false);
+    await act(async () => {
+      fireEvent.click(mode('surfaces'));
+      fireEvent.click(mode('volume'));
+      await flush();
+    });
+    expect(status()).toBe('Volume of 5 images at 2 × 2 × 3 mm');
+    expect(made[0].volumeVisible).toBe(true);
+    destroy();
+  });
+
+  it('draws only the structure in the spotlight inside the volume', () => {
+    const snap = {
+      series: [{ tasks: [{ task: 'total', visible: true }] }],
+      structures: {
+        a: { task: 'total', visible: true, color: [1, 2, 3], rawClass: 'liver', name: 'liver' },
+        b: { task: 'total', visible: true, color: [4, 5, 6], rawClass: 'aorta', name: 'aorta' },
+        c: { task: 'total', visible: false, color: [7, 8, 9], rawClass: 'spleen', name: 'spleen' },
+      },
+      hovered: null,
+      selected: 'b',
+    } as unknown as AnatomySnapshot;
+    expect(
+      volumeLooksFor(snap, 0, ['a', 'b', 'c']).map(l => [l.key, l.visible, l.opacity])
+    ).toEqual([
+      ['a', false, 1],
+      ['b', true, 1],
+      ['c', false, 1],
+    ]);
+    expect(
+      volumeLooksFor({ ...snap, selected: 'c' }, 0, ['a', 'b', 'c']).every(l => !l.visible)
+    ).toBe(true);
   });
 });

@@ -8,6 +8,8 @@ import {
   readingSystemConfig,
   readingSystemEnabled,
   setReadingSystemUser,
+  imageIdsOfSeries,
+  planeOfImage,
 } from './session';
 import { makeEvidence, makeInbox, makeReport, makeSnapshot, makeVersions } from './testDocs';
 
@@ -233,5 +235,62 @@ describe("the study's measured lines through the session (RS-36, contract 1.22's
     expect(harness().anatomy.counts).toMatchObject({ lineJumps: 2 });
     // Nothing of it in the draft: the report's text is as served.
     expect(column.textContent).not.toContain('not in the report');
+  });
+});
+
+describe("the 3D view's volume through the session (D-386)", () => {
+  const instances = (n: number, prefix: string) =>
+    Array.from({ length: n }, (_, k) => ({ imageId: `${prefix}${k}` }));
+
+  it("takes a series' images from its largest display set, never the all-in-one's", () => {
+    const sets = [
+      { SeriesInstanceUID: '2.25.1', instances: instances(2, 'small:') },
+      { SeriesInstanceUID: '2.25.1', instances: instances(4, 'big:') },
+      { SeriesInstanceUID: '2.25.1', isAllInOne: true, instances: instances(9, 'all:') },
+      { SeriesInstanceUID: '2.25.2', instances: instances(3, 'other:') },
+    ];
+    expect(imageIdsOfSeries(sets, '2.25.1')).toEqual(['big:0', 'big:1', 'big:2', 'big:3']);
+    expect(imageIdsOfSeries(sets, '2.25.3')).toBeNull();
+    expect(
+      imageIdsOfSeries(
+        [{ SeriesInstanceUID: '2.25.1', instances: [null, { imageId: '' }, { imageId: 'a' }] }],
+        '2.25.1'
+      )
+    ).toEqual(['a']);
+  });
+
+  it("reads an image's plane from cornerstone's metadata, and nothing while it is not complete", () => {
+    const planes: Record<string, unknown> = {
+      whole: {
+        imagePositionPatient: [1, 2, 3],
+        rowCosines: [1, 0, 0],
+        columnCosines: [0, 1, 0],
+        rowPixelSpacing: 0.7,
+        columnPixelSpacing: 0.8,
+      },
+      part: { imagePositionPatient: [1, 2, 3], rowCosines: [1, 0, 0] },
+    };
+    const metaData = {
+      get: (type: string, id: string) => (type === 'imagePlaneModule' ? planes[id] : undefined),
+    };
+    expect(planeOfImage(metaData, 'whole')).toEqual({
+      position: [1, 2, 3],
+      rowCosines: [1, 0, 0],
+      columnCosines: [0, 1, 0],
+      rowSpacing: 0.7,
+      columnSpacing: 0.8,
+    });
+    expect(planeOfImage(metaData, 'part')).toBeNull();
+    expect(planeOfImage(metaData, 'none')).toBeNull();
+    expect(
+      planeOfImage(
+        {
+          get: () => {
+            throw new Error('no provider');
+          },
+        },
+        'whole'
+      )
+    ).toBeNull();
   });
 });
