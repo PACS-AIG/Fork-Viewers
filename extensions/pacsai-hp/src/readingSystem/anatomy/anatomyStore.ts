@@ -76,6 +76,10 @@ export interface AnatomySettings {
   style: AnatomyStyle;
   /** The skull's midline plane on a head series' views (where the document has one). */
   midline: boolean;
+  /** The 3D view's vascular look: vessels solid and glossy, bones solid, the rest see-through. */
+  vessels3d: boolean;
+  /** The 3D view on a light background (a printed atlas's), else the viewer's dark one. */
+  light3d: boolean;
 }
 
 export const DEFAULT_SETTINGS: AnatomySettings = {
@@ -83,6 +87,8 @@ export const DEFAULT_SETTINGS: AnatomySettings = {
   opacity: 0.35,
   style: 'fill',
   midline: true,
+  vessels3d: false,
+  light3d: false,
 };
 /** The other labels' strength while one structure is in the spotlight. */
 export const SPOTLIGHT_DIM = 0.25;
@@ -400,6 +406,10 @@ export interface AnatomyStore {
   setStyle(style: AnatomyStyle): void;
   /** The skull's midline on the views, on or off (kept with the other layer settings). */
   setMidline(on: boolean): void;
+  /** The 3D view's vascular look, on or off (kept with the other layer settings). */
+  setVessels3d(on: boolean): void;
+  /** The 3D view's light background, on or off (kept with the other layer settings). */
+  setLight3d(on: boolean): void;
   setTaskVisible(series: number, task: string, visible: boolean): void;
   setStructureVisible(key: string, visible: boolean): void;
   /**
@@ -502,6 +512,8 @@ export function readSettings(raw: string | null | undefined): AnatomySettings {
           : DEFAULT_SETTINGS.opacity,
       style: v.style === 'outline' || v.style === 'fill' ? v.style : DEFAULT_SETTINGS.style,
       midline: typeof v.midline === 'boolean' ? v.midline : DEFAULT_SETTINGS.midline,
+      vessels3d: typeof v.vessels3d === 'boolean' ? v.vessels3d : DEFAULT_SETTINGS.vessels3d,
+      light3d: typeof v.light3d === 'boolean' ? v.light3d : DEFAULT_SETTINGS.light3d,
     };
   } catch (_) {
     return { ...DEFAULT_SETTINGS };
@@ -1173,6 +1185,20 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
     setMidline(on) {
       if (typeof on === 'boolean' && on !== state.settings.midline) {
         const settings = { ...state.settings, midline: on };
+        saveSettings(settings);
+        set({ settings });
+      }
+    },
+    setVessels3d(on) {
+      if (typeof on === 'boolean' && on !== state.settings.vessels3d) {
+        const settings = { ...state.settings, vessels3d: on };
+        saveSettings(settings);
+        set({ settings });
+      }
+    },
+    setLight3d(on) {
+      if (typeof on === 'boolean' && on !== state.settings.light3d) {
+        const settings = { ...state.settings, light3d: on };
         saveSettings(settings);
         set({ settings });
       }

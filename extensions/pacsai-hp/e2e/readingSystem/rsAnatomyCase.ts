@@ -1080,6 +1080,38 @@ export function defineAnatomyTest(want: 'cpu' | 'gpu'): void {
     await kidneyBox.check();
     await expect.poll(view3d).toMatchObject({ visibleActors: 2 });
 
+    // The vascular look: neither organ is a vessel or a bone, so both turn see-through; the light background
+    // fills the view's corners; both off again, kept with the layer settings.
+    const vesselsSwitch = pane(page).locator('[data-rs-anatomy-3d-vessels]');
+    const lightSwitch = pane(page).locator('[data-rs-anatomy-3d-light]');
+    await vesselsSwitch.click();
+    await expect
+      .poll(view3d)
+      .toMatchObject({ vessels: true, visibleActors: 2, seeThroughActors: 2 });
+    await lightSwitch.click();
+    await expect.poll(view3d).toMatchObject({ light: true, background: 'light' });
+    const corner = async () => {
+      const png = (await inline.screenshot()).toString('base64');
+      return page.evaluate(async b64 => {
+        const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+        const c = document.createElement('canvas');
+        c.width = bitmap.width;
+        c.height = bitmap.height;
+        const ctx = c.getContext('2d')!;
+        ctx.drawImage(bitmap, 0, 0);
+        const d = ctx.getImageData(4, 4, 1, 1).data;
+        return Math.min(d[0], d[1], d[2]);
+      }, png);
+    };
+    await expect.poll(corner).toBeGreaterThan(200);
+    await vesselsSwitch.click();
+    await lightSwitch.click();
+    await expect
+      .poll(view3d)
+      .toMatchObject({ vessels: false, light: false, background: 'dark', seeThroughActors: 0 });
+    await expect.poll(corner).toBeLessThan(60);
+
     // Enlarged over the images, left of the report column, its keys at once; Esc takes it back.
     await pane(page).locator('[data-rs-anatomy-3d-enlarge]').click();
     const overlay = page.locator('[data-rs-anatomy-3d-overlay]');

@@ -50,6 +50,8 @@ export interface SceneLook {
   visible: boolean;
   color: Rgb;
   opacity: number;
+  /** A vessel's glossier surface (a stronger, tighter highlight). */
+  gloss?: boolean;
 }
 
 /** How the volume is drawn: a preset, and soft shadows or not. */
@@ -83,6 +85,8 @@ export interface SurfaceScene {
   setVolumeVisible(visible: boolean): void;
   /** Whether this page draws volumes (WebGL 2's 3D textures), and how long a texture may be. */
   volumeLimits(): { webgl2: boolean; maxDim: number };
+  /** The light background (an atlas's), or the viewer's dark one. */
+  setBackground(light: boolean): void;
   /** Back to the front view, fitting what is shown. */
   resetView(): void;
   /** Fit the render window to its container again, and the camera to its shape (the reader's turn and zoom kept). */
@@ -91,13 +95,23 @@ export interface SurfaceScene {
   stats(): {
     actors: number;
     visibleActors: number;
+    /** Shown and see-through (opacity under 1). */
+    seeThroughActors: number;
+    /** Shown with the glossier surface. */
+    glossyActors: number;
     triangles: number;
     visibleTriangles: number;
+    background: 'dark' | 'light';
     volume: SceneVolumeStats | null;
   };
 }
 
 const BACKGROUND: [number, number, number] = [10 / 255, 17 / 255, 27 / 255];
+/** An atlas's page: a light grey, not white, so a pale bone still shows its edge. */
+const LIGHT_BACKGROUND: [number, number, number] = [242 / 255, 243 / 255, 245 / 255];
+/** A structure's surface, and a vessel's glossier one. */
+const MATTE = { specular: 0.25, specularPower: 20 };
+const GLOSSY = { specular: 0.6, specularPower: 48 };
 /** The front view's vertical angle (vtk's default), set again at each front view. */
 const VIEW_ANGLE = 30;
 /** Samples along a ray at most; vtk.js lengthens its step beyond them. */
@@ -127,8 +141,9 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
   const renderWindow = grw.getRenderWindow();
   const actors = new Map<
     string,
-    { actor: ReturnType<typeof vtkActor.newInstance>; triangles: number }
+    { actor: ReturnType<typeof vtkActor.newInstance>; triangles: number; gloss: boolean }
   >();
+  let light = false;
   let viewed = false;
   // The shape the camera was last fitted to (the front view's, then each resize's).
   let fitted: ViewShape | null = null;
@@ -225,7 +240,7 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
         property.setSpecularPower(20);
         actor.setVisibility(false);
         renderer.addActor(actor);
-        actors.set(m.key, { actor, triangles: m.triangles.length / 3 });
+        actors.set(m.key, { actor, triangles: m.triangles.length / 3, gloss: false });
         added++;
       }
       if (added) {
@@ -242,6 +257,10 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
         const p = entry.actor.getProperty();
         p.setColor(l.color[0] / 255, l.color[1] / 255, l.color[2] / 255);
         p.setOpacity(l.opacity);
+        const surface = l.gloss ? GLOSSY : MATTE;
+        p.setSpecular(surface.specular);
+        p.setSpecularPower(surface.specularPower);
+        entry.gloss = Boolean(l.gloss);
       }
       // The first time something is shown, the view opens on it from the front.
       if (!viewed && [...actors.values()].some(a => a.actor.getVisibility())) {
@@ -335,6 +354,14 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
       const max = Number(gl.getParameter(gl.MAX_3D_TEXTURE_SIZE));
       return { webgl2: true, maxDim: Number.isFinite(max) && max > 0 ? max : MAX_TEXTURE_DIM };
     },
+    setBackground(on) {
+      if (on === light) {
+        return;
+      }
+      light = on;
+      renderer.setBackground(...(on ? LIGHT_BACKGROUND : BACKGROUND));
+      renderWindow.render();
+    },
     resetView() {
       frontView();
       renderWindow.render();
@@ -370,6 +397,8 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
     },
     stats() {
       let visibleActors = 0;
+      let seeThroughActors = 0;
+      let glossyActors = 0;
       let triangles = 0;
       let visibleTriangles = 0;
       actors.forEach(a => {
@@ -377,6 +406,12 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
         if (a.actor.getVisibility()) {
           visibleActors++;
           visibleTriangles += a.triangles;
+          if (a.actor.getProperty().getOpacity() < 1) {
+            seeThroughActors++;
+          }
+          if (a.gloss) {
+            glossyActors++;
+          }
         }
       });
       const volume: SceneVolumeStats | null =
@@ -390,7 +425,16 @@ export function createSurfaceScene(container: HTMLElement): SurfaceScene | null 
               shadows: Boolean(volumeMapper?.getLocalAmbientOcclusion()),
             }
           : null;
-      return { actors: actors.size, visibleActors, triangles, visibleTriangles, volume };
+      return {
+        actors: actors.size,
+        visibleActors,
+        seeThroughActors,
+        glossyActors,
+        triangles,
+        visibleTriangles,
+        background: light ? 'light' : 'dark',
+        volume,
+      };
     },
   };
 }

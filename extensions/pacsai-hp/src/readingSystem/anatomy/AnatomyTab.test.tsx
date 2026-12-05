@@ -374,6 +374,8 @@ describe("the pane's Anatomy tab (RS-36)", () => {
       opacity: 0.6,
       style: 'outline',
       midline: true,
+      vessels3d: false,
+      light3d: false,
     });
     act(() => {
       fireEvent.click(column.querySelector('[data-rs-anatomy-enabled]')!);

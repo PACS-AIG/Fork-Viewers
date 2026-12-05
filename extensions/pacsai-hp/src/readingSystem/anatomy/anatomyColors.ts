@@ -13,7 +13,23 @@
  * Pure: no window, React or OHIF here.
  */
 
+import { vesselKind, type VesselKind } from './anatomyKinds';
+
 export type Rgb = [number, number, number];
+
+/**
+ * A vessel's colour by its kind (anatomyKinds), before any word: arteries red,
+ * systemic veins blue, the portal system cyan, the pulmonary arteries
+ * blue-violet and veins rose. So the renal arteries are red, not the kidney's
+ * colour, and the portal vein is told from the cava.
+ */
+export const VESSEL_COLORS: Readonly<Record<VesselKind, Rgb>> = {
+  artery: [228, 62, 62],
+  vein: [72, 116, 228],
+  portal: [52, 190, 206],
+  pulmonaryArtery: [118, 98, 226],
+  pulmonaryVein: [232, 104, 132],
+};
 
 /** Words in a class name (or the display phrase) and their hue. First match wins. */
 const BY_WORD: Array<[RegExp, Rgb]> = [
@@ -29,7 +45,8 @@ const BY_WORD: Array<[RegExp, Rgb]> = [
   [/colon|rectum|bowel/, [200, 160, 108]],
   [/esophag|oesophag/, [214, 136, 118]],
   [/aorta|artery|arterial|trunk_brachio|carotid|subclavian/, [228, 62, 62]],
-  [/vena|vein|venous|portal/, [72, 116, 228]],
+  [/portal/, [52, 190, 206]],
+  [/vena|vein|venous/, [72, 116, 228]],
   [/heart|atri|ventric|myocard/, [204, 70, 92]],
   [/pericard/, [214, 122, 164]],
   [/lung|pulmon/, [234, 158, 182]],
@@ -131,21 +148,30 @@ export function spinalLevel(label: { rawClass: string | null; name: string }): n
 export const vertebraColor = (rank: number): Rgb =>
   VERTEBRA_CYCLE[((rank % VERTEBRA_CYCLE.length) + VERTEBRA_CYCLE.length) % VERTEBRA_CYCLE.length];
 
-/** A label's colour from its class name (or display phrase) and value. */
+/** A paired structure's colour: the left one a shade darker, the right one lighter. */
+function sided(rgb: Rgb, words: string): Rgb {
+  if (/(^|[_\s])left\b|_left\b|\bleft\b/.test(words)) {
+    return shade(rgb, -0.18);
+  }
+  if (/(^|[_\s])right\b|_right\b|\bright\b/.test(words)) {
+    return shade(rgb, 0.16);
+  }
+  return rgb;
+}
+
+/** A label's colour from its class name (or display phrase) and value: a vessel by its kind first. */
 export function labelColor(label: { rawClass: string | null; name: string; value: number }): Rgb {
   const words = `${label.rawClass ?? ''} ${label.name}`.toLowerCase();
+  const kind = vesselKind(label.rawClass);
+  if (kind) {
+    return sided(VESSEL_COLORS[kind], words);
+  }
   if (isVertebra(label)) {
     return vertebraColor(spinalLevel(label) ?? label.value - 1);
   }
   for (const [pattern, rgb] of BY_WORD) {
     if (pattern.test(words)) {
-      if (/(^|[_\s])left\b|_left\b|\bleft\b/.test(words)) {
-        return shade(rgb, -0.18);
-      }
-      if (/(^|[_\s])right\b|_right\b|\bright\b/.test(words)) {
-        return shade(rgb, 0.16);
-      }
-      return rgb;
+      return sided(rgb, words);
     }
   }
   return hsl((label.value * 137.508) % 360, 0.62, 0.6);

@@ -14,6 +14,9 @@
  *   - Front view, Enlarge (over the images, beside the pane, so the toggles
  *     stay at hand; in the viewer's grid, over the whole grid, as a double
  *     click on the model does: Anatomy3DViewport) and close.
+ *   - Vessels (WeiWei, 6 Dec 2026, the vascular look): vessels solid and
+ *     glossy, bones solid, everything else see-through, as an atlas draws a
+ *     vascular map; and a light background. Both kept with the layer settings.
  *   - Surfaces or Volume (ct-analysis-system D-386, WeiWei, 5 Dec 2026): the
  *     series' own CT drawn as a volume, read only when the reader asks
  *     (anatomyVolumeSource), through a preset, the table hidden until asked
@@ -31,6 +34,8 @@ import {
   type AnatomyStore,
   type AnatomyTask,
 } from './anatomyStore';
+import { isVertebra } from './anatomyColors';
+import { isBoneClass, vesselKind } from './anatomyKinds';
 import { DEFAULT_LOOK, volumeStatusLine, type VolumeState } from './anatomyVolume';
 import type { VolumeSource } from './anatomyVolumeSource';
 
@@ -55,6 +60,8 @@ export function setVolumeSource(source: VolumeSource | null): void {
 export const OTHERS_OPACITY = 0.15;
 /** A structure that wraps others (a body cavity, the skull): see-through, so what it holds shows. */
 export const CONTAINER_OPACITY = 0.3;
+/** In the vascular look, every structure but a vessel or a bone. */
+export const VASCULAR_OTHERS_OPACITY = 0.25;
 
 /** The task of the ventricles' parts, which lie inside the brain. */
 const VENTRICLES_TASK = 'ventricle_parts';
@@ -98,7 +105,34 @@ export function looksFor(snap: AnatomySnapshot, series: number, keys: string[]):
           : !spot && s && (isContainerTask(s.task) || wrapsOthers(s, ventricles))
             ? CONTAINER_OPACITY
             : 1,
+      // A vessel's surface is glossier, in every look.
+      gloss: Boolean(s && vesselKind(s.rawClass)),
     };
+  });
+}
+
+/**
+ * The vascular look (WeiWei, 6 Dec 2026): vessels solid and glossy, bones
+ * solid, every other structure see-through, so the vessels show through the
+ * organs as an atlas's vascular map draws them. The structure in the spotlight
+ * stays solid and the others fade, as in every look.
+ */
+export function vascularLooksFor(
+  snap: AnatomySnapshot,
+  series: number,
+  keys: string[]
+): SceneLook[] {
+  const base = looksFor(snap, series, keys);
+  const lit = snap.hovered ?? snap.selected;
+  if (lit && base.some(l => l.key === lit && l.visible)) {
+    return base;
+  }
+  return base.map(l => {
+    const s = snap.structures[l.key];
+    const solid = Boolean(
+      s && (vesselKind(s.rawClass) || isBoneClass(s.rawClass) || isVertebra(s))
+    );
+    return { ...l, opacity: solid ? 1 : Math.min(l.opacity, VASCULAR_OTHERS_OPACITY) };
   });
 }
 
@@ -273,8 +307,13 @@ export function Anatomy3DView({
     sc.addMeshes(entries);
     const keys = entries.map(e => e.key);
     sc.setLooks(
-      mode === 'volume' ? volumeLooksFor(snap, series, keys) : looksFor(snap, series, keys)
+      mode === 'volume'
+        ? volumeLooksFor(snap, series, keys)
+        : snap.settings.vessels3d
+          ? vascularLooksFor(snap, series, keys)
+          : looksFor(snap, series, keys)
     );
+    sc.setBackground(snap.settings.light3d);
     if (vstate.status === 'ready' && source) {
       sc.setVolume(vstate.volume);
       const preset = source.preset(presetName);
@@ -294,6 +333,8 @@ export function Anatomy3DView({
       where,
       webgl: true,
       mode,
+      vessels: snap.settings.vessels3d,
+      light: snap.settings.light3d,
       ...sc.stats(),
       volumeSource: source?.harnessState() ?? null,
     };
@@ -383,6 +424,30 @@ export function Anatomy3DView({
             Volume
           </button>
         </span>
+        {mode === 'surfaces' ? (
+          <button
+            type="button"
+            className="prs-btn"
+            aria-pressed={snap.settings.vessels3d}
+            disabled={webgl !== 'yes'}
+            data-rs-anatomy-3d-vessels=""
+            title="Vessels solid and glossy, bones solid, the rest see-through"
+            onClick={() => store.setVessels3d(!snap.settings.vessels3d)}
+          >
+            Vessels
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="prs-btn"
+          aria-pressed={snap.settings.light3d}
+          disabled={webgl !== 'yes'}
+          data-rs-anatomy-3d-light=""
+          title="A light background, as an atlas's page"
+          onClick={() => store.setLight3d(!snap.settings.light3d)}
+        >
+          Light
+        </button>
         {mode === 'volume' && canVolume && source ? (
           <>
             <select

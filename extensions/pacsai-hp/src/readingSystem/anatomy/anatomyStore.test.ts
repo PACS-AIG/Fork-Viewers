@@ -529,8 +529,8 @@ describe('the anatomy layers’ state (RS-36)', () => {
     expect(name).not.toContain(STUDY);
   });
 
-  it("keeps the reader's settings in the browser: on or off, opacity (10 to 100 %), fill or outline, the midline", async () => {
-    // Settings kept before the midline existed: it is on.
+  it("keeps the reader's settings in the browser: on or off, opacity (10 to 100 %), fill or outline, the midline, the 3D view's vessels and background", async () => {
+    // Settings kept before the midline and the 3D view's switches existed: the midline on, the switches off.
     const storage = { value: JSON.stringify({ enabled: false, opacity: 0.6, style: 'outline' }) };
     const { store } = setup({ storage });
     expect(store.getSnapshot().settings).toEqual({
@@ -538,16 +538,22 @@ describe('the anatomy layers’ state (RS-36)', () => {
       opacity: 0.6,
       style: 'outline',
       midline: true,
+      vessels3d: false,
+      light3d: false,
     });
     store.setEnabled(true);
     store.setOpacity(2);
     store.setStyle('fill');
     store.setMidline(false);
+    store.setVessels3d(true);
+    store.setLight3d(true);
     expect(JSON.parse(storage.value!)).toEqual({
       enabled: true,
       opacity: 1,
       style: 'fill',
       midline: false,
+      vessels3d: true,
+      light3d: true,
     });
     store.setOpacity(0);
     expect(store.getSnapshot().settings.opacity).toBe(0.1);
@@ -556,17 +562,38 @@ describe('the anatomy layers’ state (RS-36)', () => {
       opacity: 0.35,
       style: 'fill',
       midline: true,
+      vessels3d: false,
+      light3d: false,
     });
-    expect(readSettings(JSON.stringify({ opacity: 'x', style: 'glow', midline: 'yes' }))).toEqual({
+    expect(
+      readSettings(
+        JSON.stringify({ opacity: 'x', style: 'glow', midline: 'yes', vessels3d: 1, light3d: 'on' })
+      )
+    ).toEqual({
       enabled: true,
       opacity: 0.35,
       style: 'fill',
       midline: true,
+      vessels3d: false,
+      light3d: false,
     });
-    const fill = alphasFor({ enabled: true, opacity: 0.35, style: 'fill', midline: true });
+    const switches = { vessels3d: false, light3d: false };
+    const fill = alphasFor({
+      enabled: true,
+      opacity: 0.35,
+      style: 'fill',
+      midline: true,
+      ...switches,
+    });
     expect(fill.fill).toBeCloseTo(0.35, 9);
     expect(fill.edge).toBeCloseTo(0.7, 9);
-    const outline = alphasFor({ enabled: true, opacity: 0.35, style: 'outline', midline: true });
+    const outline = alphasFor({
+      enabled: true,
+      opacity: 0.35,
+      style: 'outline',
+      midline: true,
+      ...switches,
+    });
     expect(outline.fill).toBe(0);
     expect(outline.edge).toBeCloseTo(0.8, 9);
   });
