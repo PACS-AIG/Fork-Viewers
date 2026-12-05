@@ -1,4 +1,4 @@
-import { isVertebra, labelColor, spinalLevel, vertebraColor } from './anatomyColors';
+import { VESSEL_COLORS, isVertebra, labelColor, spinalLevel, vertebraColor } from './anatomyColors';
 
 describe('the anatomy layers’ vertebra colours (RS-36)', () => {
   it('places a vertebra down the spine by its display phrase, or else its class name', () => {
@@ -48,5 +48,37 @@ describe('the anatomy layers’ vertebra colours (RS-36)', () => {
     const v = { rawClass: 'vertebrae', name: 'vertebra', value: 3 };
     expect(isVertebra(v)).toBe(true);
     expect(labelColor(v)).toEqual(vertebraColor(2));
+  });
+});
+
+describe('the vessels’ colours (RS-36, the vascular look)', () => {
+  const colour = (rawClass: string, name = rawClass, value = 1) =>
+    labelColor({ rawClass, name, value });
+
+  it('colours a vessel by its kind before any word: renal arteries red, the portal system cyan', () => {
+    expect(colour('aorta')).toEqual(VESSEL_COLORS.artery);
+    expect(colour('renal_arteries', 'Renal arteries')).toEqual(VESSEL_COLORS.artery);
+    expect(colour('celiac_trunk', 'Celiac trunk')).toEqual(VESSEL_COLORS.artery);
+    expect(colour('superior_mesenteric_artery')).toEqual(VESSEL_COLORS.artery);
+    expect(colour('inferior_vena_cava')).toEqual(VESSEL_COLORS.vein);
+    expect(colour('portal_vein_and_splenic_vein', 'Portal vein and splenic vein')).toEqual(
+      VESSEL_COLORS.portal
+    );
+    expect(colour('pulmonary_artery')).toEqual(VESSEL_COLORS.pulmonaryArtery);
+    expect(colour('pulmonary_vein')).toEqual(VESSEL_COLORS.pulmonaryVein);
+  });
+
+  it('tells the portal vein from the cava, and a pair by its side', () => {
+    expect(colour('portal_vein_and_splenic_vein')).not.toEqual(colour('inferior_vena_cava'));
+    const left = colour('iliac_artery_left');
+    const right = colour('iliac_artery_right');
+    expect(left).not.toEqual(right);
+    expect(left[0]).toBeLessThan(VESSEL_COLORS.artery[0]);
+    expect(right[1]).toBeGreaterThan(VESSEL_COLORS.artery[1]);
+  });
+
+  it('keeps the organs’ colours: a kidney is not a vessel', () => {
+    expect(colour('kidney_left')).not.toEqual(VESSEL_COLORS.artery);
+    expect(colour('liver')).toEqual([190, 104, 78]);
   });
 });

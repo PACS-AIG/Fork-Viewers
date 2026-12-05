@@ -10,11 +10,13 @@ import type { SceneLook, SceneVolumeLook, SurfaceScene } from './anatomy3dScene'
 import {
   CONTAINER_OPACITY,
   OTHERS_OPACITY,
+  VASCULAR_OTHERS_OPACITY,
   anatomy3dHarness,
   looksFor,
   setSceneFactory,
   setVolumeSource,
   surfaceStatusLine,
+  vascularLooksFor,
   volumeLooksFor,
   wrapsOthers,
   type SceneFactory,
@@ -197,6 +199,7 @@ function fakeScenes(webgl = true, webgl2 = true) {
     volumeLook: SceneVolumeLook | null;
     volumeLooks: number;
     volumeVisible: boolean;
+    light: boolean;
   }> = [];
   const factory: SceneFactory = async container => {
     if (!webgl) {
@@ -213,6 +216,7 @@ function fakeScenes(webgl = true, webgl2 = true) {
       volumeLook: null as SceneVolumeLook | null,
       volumeLooks: 0,
       volumeVisible: false,
+      light: false,
     };
     made.push(rec);
     const scene: SurfaceScene = {
@@ -229,6 +233,7 @@ function fakeScenes(webgl = true, webgl2 = true) {
       },
       setVolumeVisible: v => (rec.volumeVisible = v),
       volumeLimits: () => ({ webgl2, maxDim: webgl2 ? 2048 : 0 }),
+      setBackground: light => (rec.light = light),
       resetView: () => rec.resets++,
       resize: () => {},
       dispose: () => (rec.disposed = true),
@@ -237,8 +242,11 @@ function fakeScenes(webgl = true, webgl2 = true) {
         return {
           actors: rec.meshes.size,
           visibleActors: shown.length,
+          seeThroughActors: shown.filter(l => l.opacity < 1).length,
+          glossyActors: shown.filter(l => l.gloss).length,
           triangles: [...rec.meshes.values()].reduce((n, t) => n + t, 0),
           visibleTriangles: shown.reduce((n, l) => n + (rec.meshes.get(l.key) ?? 0), 0),
+          background: rec.light ? ('light' as const) : ('dark' as const),
           volume: rec.volume
             ? {
                 visible: rec.volumeVisible,
@@ -1172,5 +1180,108 @@ describe("the 3D view's volume (D-386)", () => {
     expect(
       volumeLooksFor({ ...snap, selected: 'c' }, 0, ['a', 'b', 'c']).every(l => !l.visible)
     ).toBe(true);
+  });
+});
+
+describe("the 3D view's vascular look and light background (RS-36)", () => {
+  it('draws vessels solid and glossy, bones solid, the rest see-through; the spotlight as ever', () => {
+    const structure = (task: string, rawClass: string, name = rawClass) => ({
+      task,
+      rawClass,
+      name,
+      visible: true,
+      color: [1, 2, 3],
+    });
+    const snap = {
+      series: [
+        {
+          tasks: ['total', 'renal_arteries', 'vertebrae_pp', 'trunk_cavities'].map(task => ({
+            task,
+            visible: true,
+          })),
+        },
+      ],
+      structures: {
+        aorta: structure('total', 'aorta'),
+        renal: structure('renal_arteries', 'renal_arteries'),
+        liver: structure('total', 'liver'),
+        rib: structure('total', 'rib_left_4'),
+        l1: structure('vertebrae_pp', 'vertebrae_L1', 'L1 vertebral body'),
+        cavity: structure('trunk_cavities', 'abdominal_cavity'),
+      },
+      hovered: null,
+      selected: null,
+    } as unknown as AnatomySnapshot;
+    const keys = ['aorta', 'renal', 'liver', 'rib', 'l1', 'cavity'];
+    const looks = (s: AnatomySnapshot) =>
+      Object.fromEntries(
+        vascularLooksFor(s, 0, keys).map(l => [l.key, [l.opacity, Boolean(l.gloss)]])
+      );
+    expect(looks(snap)).toEqual({
+      aorta: [1, true],
+      renal: [1, true],
+      liver: [VASCULAR_OTHERS_OPACITY, false],
+      rib: [1, false],
+      l1: [1, false],
+      cavity: [VASCULAR_OTHERS_OPACITY, false],
+    });
+    // The spotlight: the liver solid, every other structure faded, a vessel still glossy.
+    expect(looks({ ...snap, hovered: 'liver' })).toEqual({
+      aorta: [OTHERS_OPACITY, true],
+      renal: [OTHERS_OPACITY, true],
+      liver: [1, false],
+      rib: [OTHERS_OPACITY, false],
+      l1: [OTHERS_OPACITY, false],
+      cavity: [OTHERS_OPACITY, false],
+    });
+    // Outside the vascular look a vessel is glossy too, and an organ solid.
+    expect(looksFor(snap, 0, ['aorta', 'liver']).map(l => [l.opacity, l.gloss])).toEqual([
+      [1, true],
+      [1, false],
+    ]);
+  });
+
+  it('turns the look and the background on and off from the bar, kept with the layer settings', async () => {
+    const { made, factory } = fakeScenes();
+    setSceneFactory(factory);
+    const s = store();
+    const mounted = mount(fakeController(), s);
+    await act(async () => {
+      s.enter(STUDY);
+      await flush();
+    });
+    await act(async () => {
+      fireEvent.click(mounted.column.querySelector('[data-rs-anatomy-3d-open="0"]')!);
+      await flush();
+    });
+    const scene = made[0];
+    const vessels = mounted.column.querySelector(
+      '[data-rs-anatomy-3d-vessels]'
+    ) as HTMLButtonElement;
+    const light = mounted.column.querySelector('[data-rs-anatomy-3d-light]') as HTMLButtonElement;
+    expect(vessels.getAttribute('aria-pressed')).toBe('false');
+    expect(look(scene, '0/total/1')).toEqual([true, 1]);
+    act(() => {
+      fireEvent.click(vessels);
+    });
+    expect(vessels.getAttribute('aria-pressed')).toBe('true');
+    expect(s.getSnapshot().settings.vessels3d).toBe(true);
+    // The liver and the spleen are no vessel or bone: see-through.
+    expect(look(scene, '0/total/1')).toEqual([true, VASCULAR_OTHERS_OPACITY]);
+    expect(look(scene, '0/total/2')).toEqual([true, VASCULAR_OTHERS_OPACITY]);
+    expect(anatomy3dHarness()).toMatchObject({ vessels: true, seeThroughActors: 2 });
+    expect(scene.light).toBe(false);
+    act(() => {
+      fireEvent.click(light);
+    });
+    expect(scene.light).toBe(true);
+    expect(anatomy3dHarness()).toMatchObject({ light: true, background: 'light' });
+    act(() => {
+      fireEvent.click(vessels);
+      fireEvent.click(light);
+    });
+    expect(look(scene, '0/total/1')).toEqual([true, 1]);
+    expect(scene.light).toBe(false);
+    mounted.destroy();
   });
 });
