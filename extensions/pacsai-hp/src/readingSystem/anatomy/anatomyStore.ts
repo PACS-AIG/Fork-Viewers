@@ -44,6 +44,7 @@ import {
   phraseOf,
   WHOLE_MASK_MEDIAN,
   type RsAnatomy,
+  type RsAnatomyGrid,
   type RsAnatomyLabel,
   type RsAnatomyLabelmap,
   type RsAnatomySeries,
@@ -450,6 +451,11 @@ export interface AnatomyStore {
   openSurfaces(series: number): void;
   /** A series' surfaces read so far, structure by structure. */
   surfacesFor(series: number): AnatomySurfaceEntry[];
+  /**
+   * A series' UID and its labelmaps' grid (contract 1.10), for the 3D view's
+   * volume (D-386); null when the document gives it none.
+   */
+  seriesGrid(series: number): { seriesUID: string; grid: RsAnatomyGrid } | null;
   harnessState(): Record<string, unknown>;
 }
 
@@ -1362,6 +1368,10 @@ export function createAnatomyStore(deps: AnatomyStoreDeps): AnatomyStore {
         }
       }
       return out;
+    },
+    seriesGrid(series) {
+      const s = doc?.series[series];
+      return s && s.grid && !s.invalid ? { seriesUID: s.seriesUID, grid: s.grid } : null;
     },
     reportRelated(seriesUID, related) {
       relatedCounts.set(seriesUID, Math.max(0, Math.floor(related)));

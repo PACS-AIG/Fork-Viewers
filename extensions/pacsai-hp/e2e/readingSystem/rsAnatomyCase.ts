@@ -68,8 +68,23 @@ const inLiver = (u: number, v: number, k: number) =>
   k >= 8 && k <= 12 && u >= 8 && u <= 23 && v >= 20 && v <= 35;
 const inKidney = (u: number, v: number, k: number) =>
   k >= 5 && k <= 14 && u >= 40 && u <= 47 && v >= 40 && v <= 47;
+/**
+ * The table under the body, past three rows of air (D-386's volume draws it as air until the reader
+ * shows it): three rows across the whole image at TABLE_HU, brighter than the body (a maximum
+ * intensity projection through both shows it) but no bright block of the images (the organs').
+ */
+export const TABLE_ROWS = [60, 61, 62];
+export const TABLE_HU = 120;
 const hu = (u: number, v: number, k: number) =>
-  !inBody(u, v) ? -1000 : inLiver(u, v, k) ? 180 : inKidney(u, v, k) ? 300 : 40;
+  TABLE_ROWS.includes(v)
+    ? TABLE_HU
+    : !inBody(u, v)
+      ? -1000
+      : inLiver(u, v, k)
+        ? 180
+        : inKidney(u, v, k)
+          ? 300
+          : 40;
 
 function frame(k: number): Buffer {
   const out = Buffer.alloc(SIZE * SIZE * 2);
@@ -621,6 +636,32 @@ async function drawnWidth(page: Page, el: Locator): Promise<number> {
     return left < 0 ? 0 : right - left + 1;
   }, png);
 }
+/**
+ * The mean red of the middle of an element's screenshot (its central 6% across, 10% down): through
+ * the body between the organs, in a front view of the volume.
+ */
+async function middleRed(page: Page, el: Locator): Promise<number> {
+  const png = (await el.screenshot()).toString('base64');
+  return page.evaluate(async b64 => {
+    const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+    const c = document.createElement('canvas');
+    c.width = bitmap.width;
+    c.height = bitmap.height;
+    const ctx = c.getContext('2d')!;
+    ctx.drawImage(bitmap, 0, 0);
+    const x0 = Math.floor(c.width * 0.47);
+    const x1 = Math.ceil(c.width * 0.53);
+    const y0 = Math.floor(c.height * 0.45);
+    const y1 = Math.ceil(c.height * 0.55);
+    const d = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    let sum = 0;
+    for (let q = 0; q < d.length; q += 4) {
+      sum += d[q];
+    }
+    return sum / (d.length / 4);
+  }, png);
+}
 /** Two element boxes (Playwright's) the same within a few pixels. */
 type Rect = { x: number; y: number; width: number; height: number } | null;
 const near = (a: Rect, b: Rect, px: number): boolean =>
@@ -1073,6 +1114,64 @@ export function defineAnatomyTest(want: 'cpu' | 'gpu'): void {
       });
     }
     await cavities.locator('[data-rs-anatomy-task-toggle]').uncheck();
+
+    // The series' own CT as a volume (D-386): its images read only now, drawn through the reader's
+    // preset, the table under the body drawn as air until shown, the surfaces standing aside.
+    const volumeView = overlay.locator('[data-rs-anatomy-3d-view]');
+    await overlay.locator('[data-rs-anatomy-3d-mode="volume"]').click();
+    await expect.poll(view3d, { timeout: 30_000 }).toMatchObject({
+      mode: 'volume',
+      visibleActors: 0,
+      volume: { visible: true, dims: [SIZE, SIZE, SLICES], preset: 'CT-Bone', shadows: false },
+      volumeSource: {
+        volumes: [
+          {
+            status: 'ready',
+            images: SLICES,
+            upsample: 1,
+            table: { voxels: TABLE_ROWS.length * SIZE * SLICES, hidden: true },
+          },
+        ],
+      },
+    });
+    await expect(overlay.locator('[data-rs-anatomy-3d-status]')).toHaveText(
+      `Volume of ${SLICES} images at ${PIXEL_MM} × ${PIXEL_MM} × ${SLICE_MM} mm`
+    );
+    await expect(overlay.locator('.prs-3d-foot')).toContainText(
+      'Display volume only: never for measuring.'
+    );
+    await expect.poll(() => halves(page, volumeView)).toEqual({ left: true, right: true });
+    // The table lies behind the body, as on a scanner: a maximum intensity projection through both
+    // brightens the middle of the view once it is shown, and darkens it again once hidden.
+    await overlay.locator('[data-rs-anatomy-3d-preset]').selectOption('CT-MIP');
+    await expect.poll(view3d).toMatchObject({ volume: { preset: 'CT-MIP', mip: true } });
+    await expect.poll(() => middleRed(page, volumeView)).toBeGreaterThan(20);
+    const bodyOnly = await middleRed(page, volumeView);
+    const tableSwitch = overlay.locator('[data-rs-anatomy-3d-table]');
+    await tableSwitch.click();
+    await expect(tableSwitch).toHaveAttribute('aria-pressed', 'true');
+    // The values changed in place, and the scene drew them again (revision 1).
+    await expect.poll(view3d).toMatchObject({
+      volume: { revision: 1 },
+      volumeSource: { volumes: [{ table: { hidden: false }, revision: 1 }] },
+    });
+    await expect.poll(() => middleRed(page, volumeView)).toBeGreaterThan(bodyOnly + 5);
+    if (process.env.RS_E2E_SHOTS) {
+      await page.screenshot({
+        path: path.join(__dirname, 'test-results', 'anatomy-3d-volume.png'),
+      });
+    }
+    await tableSwitch.click();
+    await expect.poll(() => middleRed(page, volumeView)).toBeLessThan(bodyOnly + 3);
+    // Soft shadows on a shaded preset.
+    await overlay.locator('[data-rs-anatomy-3d-preset]').selectOption('CT-AAA');
+    await overlay.locator('[data-rs-anatomy-3d-shadows]').click();
+    await expect.poll(view3d).toMatchObject({ volume: { preset: 'CT-AAA', shadows: true } });
+    // Back to the surfaces: the volume hidden, the organs drawn again.
+    await overlay.locator('[data-rs-anatomy-3d-mode="surfaces"]').click();
+    await expect
+      .poll(view3d)
+      .toMatchObject({ mode: 'surfaces', visibleActors: 2, volume: { visible: false } });
     // Its × closes it altogether.
     await overlay.locator('[data-rs-anatomy-3d-close]').click();
     await expect(overlay).toHaveCount(0);

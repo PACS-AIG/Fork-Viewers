@@ -31,7 +31,9 @@ import {
   type CornerstoneApi,
   type OverlayServices,
 } from './anatomy/anatomyOverlay';
-import { anatomy3dHarness } from './anatomy/Anatomy3DView';
+import { anatomy3dHarness, setVolumeSource } from './anatomy/Anatomy3DView';
+import { createVolumeSource, type VolumeSource } from './anatomy/anatomyVolumeSource';
+import type { ImageGeometry } from './anatomy/anatomyGeometry';
 import {
   ANATOMY3D_SETTING_KEY,
   createAnatomy3dCell,
@@ -375,6 +377,108 @@ function ensureOverlay(win: Window): void {
   });
 }
 
+/** The 3D view's volumes (D-386): one source per document, cleared at each study. */
+let volumes: VolumeSource | null = null;
+export const VOLUME_LOOK_KEY = 'pacsai.anatomy3dVolume';
+
+/** A series' image ids, from its largest display set (not the all-in-one's), or null when the viewer has none. */
+export function imageIdsOfSeries(
+  sets: Array<Record<string, unknown>>,
+  seriesUID: string
+): string[] | null {
+  const instances = (d: Record<string, unknown>) =>
+    Array.isArray(d.instances) ? (d.instances as Array<Record<string, unknown> | null>) : [];
+  const ds = sets
+    .filter(d => d && d.SeriesInstanceUID === seriesUID && !d.isAllInOne)
+    .sort((a, b) => instances(b).length - instances(a).length)[0];
+  if (!ds) {
+    return null;
+  }
+  return instances(ds)
+    .map(i => i?.imageId)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+}
+
+/** An image's plane from cornerstone's metadata (its imagePlaneModule), or null while unknown. */
+export function planeOfImage(
+  metaData: CornerstoneApi['metaData'],
+  imageId: string
+): ImageGeometry | null {
+  try {
+    const p = metaData.get('imagePlaneModule', imageId) as
+      | {
+          imagePositionPatient?: number[];
+          rowCosines?: number[];
+          columnCosines?: number[];
+          rowPixelSpacing?: number;
+          columnPixelSpacing?: number;
+        }
+      | undefined;
+    if (
+      !p?.imagePositionPatient ||
+      !p.rowCosines ||
+      !p.columnCosines ||
+      !p.rowPixelSpacing ||
+      !p.columnPixelSpacing
+    ) {
+      return null;
+    }
+    return {
+      position: p.imagePositionPatient,
+      rowCosines: p.rowCosines,
+      columnCosines: p.columnCosines,
+      rowSpacing: p.rowPixelSpacing,
+      columnSpacing: p.columnPixelSpacing,
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/** The volume source, once cornerstone's loader and the viewer's display sets are at hand. */
+function ensureVolumeSource(win: Window): void {
+  const api = cornerstoneApi;
+  const dss = (
+    viewerServices as unknown as {
+      displaySetService?: { getActiveDisplaySets?: () => Array<Record<string, unknown>> };
+    } | null
+  )?.displaySetService;
+  if (volumes || !api?.loadImage || typeof dss?.getActiveDisplaySets !== 'function') {
+    return;
+  }
+  const load = api.loadImage;
+  volumes = createVolumeSource({
+    imageIdsFor: uid => {
+      try {
+        return imageIdsOfSeries(dss.getActiveDisplaySets!() ?? [], uid);
+      } catch (_) {
+        return null;
+      }
+    },
+    planeOf: id => planeOfImage(api.metaData, id),
+    loadImage: (id, isCancelled) => load(id, isCancelled),
+    yieldNow: () => new Promise(resolve => win.setTimeout(resolve, 0)),
+    storage: {
+      get: () => {
+        try {
+          return win.localStorage.getItem(VOLUME_LOOK_KEY);
+        } catch (_) {
+          return null;
+        }
+      },
+      set: value => {
+        try {
+          win.localStorage.setItem(VOLUME_LOOK_KEY, value);
+        } catch (_) {
+          /* a private window */
+        }
+      },
+    },
+    presets: api.volumePresets ?? [],
+  });
+  setVolumeSource(volumes);
+}
+
 /**
  * The 3D anatomy cell in the viewer's grid (one per document): needs the
  * viewer's grid, hanging protocol and display set services.
@@ -469,13 +573,16 @@ export function enterReadingSystem(
   }
   const column = dock.reportColumn();
   if (study && study !== enteredStudy) {
-    // Another study: its anatomy is read once the pane is ready for it.
+    // Another study: its anatomy is read once the pane is ready for it, and the last one's volumes go
+    // (a read still going is given up).
     anatomy?.leave();
+    volumes?.clear();
     enteredStudy = study;
   }
   const c = ensureController(win, cfg);
   ensureOverlay(win);
   ensureAnatomy3dCell(win);
+  ensureVolumeSource(win);
   ensureRefineDrawing(win);
   setCurrentRefineStore(refine);
   if (!host || host.column !== column) {
@@ -503,6 +610,7 @@ export function enterReadingSystem(
 
 /** The dock went (leaving the mode): the pane goes with its column. */
 export function leaveReadingSystem(): void {
+  volumes?.clear();
   offDock?.();
   offDock = null;
   host?.destroy();

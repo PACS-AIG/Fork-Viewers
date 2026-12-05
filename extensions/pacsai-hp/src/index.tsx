@@ -63,12 +63,14 @@ import {
 import { REFINE_TOOL_NAME, registerRefineTool } from './readingSystem/refine/PacsaiRefineTool';
 import type { CornerstoneApi } from './readingSystem/anatomy/anatomyOverlay';
 import {
+  CONSTANTS as CsConstants,
   Enums as CsEnums,
   eventTarget as csEventTarget,
   getEnabledElement as csGetEnabledElement,
   getRenderingEngines as csGetRenderingEngines,
   metaData as csMetaData,
 } from '@cornerstonejs/core';
+import { loadImageForVolume } from './readingSystem/anatomy/volumeLoader';
 import { ToolGroupManager as CsToolGroupManager } from '@cornerstonejs/tools';
 import { READING_MODES_UITYPE, REFINE_AVAILABLE_EVALUATOR } from './getToolbarModule';
 import initAllInOneAutoRefresh from './allinone/initAllInOneAutoRefresh';
@@ -131,6 +133,8 @@ const pacsaiHpExtension: Types.Extensions.Extension = {
       getEnabledElement: csGetEnabledElement,
       getRenderingEngines: csGetRenderingEngines,
       metaData: csMetaData,
+      loadImage: loadImageForVolume,
+      volumePresets: CsConstants.VIEWPORT_PRESETS,
       primaryTool: (element: HTMLElement) => {
         const enabled = csGetEnabledElement(element as HTMLDivElement);
         if (!enabled) {

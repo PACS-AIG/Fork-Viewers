@@ -79,6 +79,8 @@ import {
   type AnatomyStore,
   type AnatomyTarget,
 } from './anatomyStore';
+import type { VolumePreset } from './anatomyVolume';
+import type { LoadedImage } from './anatomyVolumeSource';
 
 /** What the overlay uses of OHIF's services (all optional: it does less without them). */
 export interface OverlayServices {
@@ -117,6 +119,13 @@ export interface CornerstoneApi {
    * tool group), null when none; without it a click on the images picks nothing.
    */
   primaryTool?: (element: HTMLElement) => string | null | undefined;
+  /**
+   * D-386, the 3D view's volume: reads an image through cornerstone's loader (its request pool,
+   * as a prefetch, so the reader's scrolling goes first); null when given up before it was read.
+   */
+  loadImage?: (imageId: string, isCancelled: () => boolean) => Promise<LoadedImage | null>;
+  /** D-386: cornerstone's volume rendering presets (its VIEWPORT_PRESETS). */
+  volumePresets?: VolumePreset[];
 }
 
 export interface AnatomyOverlay {

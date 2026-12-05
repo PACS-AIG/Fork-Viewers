@@ -123,6 +123,11 @@ const CSS = `
 .prs-3d { display: flex; flex-direction: column; margin: 4px 0 8px; border: 1px solid #1B2735; border-radius: 6px; background: #0A111B; overflow: hidden; }
 .prs-3d-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 6px; border-bottom: 1px solid #1B2735; }
 .prs-3d-status { flex: 1 1 160px; min-width: 0; font-size: 12px; line-height: 16px; color: #9AA8B8; }
+.prs-3d-modes { display: inline-flex; }
+.prs-3d-modes .prs-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.prs-3d-modes .prs-btn:last-child { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
+.prs-3d-preset { padding: 1px 4px; border-radius: 6px; border: 1px solid #2B3A4D; background: #101A26; color: #E8EEF5; font: 12px/16px system-ui, -apple-system, "Segoe UI", sans-serif; }
+.prs-3d-preset:hover, .prs-3d-preset:focus-visible { border-color: #8AB4F8; outline: none; }
 .prs-3d-view { position: relative; height: 200px; min-height: 0; overflow: hidden; }
 .prs-3d-view canvas { display: block; width: 100%; height: 100%; }
 .prs-3d-foot { padding: 3px 8px; font-size: 11px; line-height: 15px; color: #6B7A8C; border-top: 1px solid #1B2735; }
