@@ -1013,7 +1013,8 @@ describe("the 3D view's volume (D-386)", () => {
     expect(status()).toBe('Volume of 5 images at 2 × 2 × 3 mm');
     expect(scene.volume?.plan.dims).toEqual([GRID.nx, GRID.ny, GRID.nz]);
     expect(scene.volumeVisible).toBe(true);
-    expect(scene.volumeLook?.preset.name).toBe('CT-Bone');
+    // Bone and vessels first (D-388).
+    expect(scene.volumeLook?.preset.name).toBe('CT-AAA');
     expect(scene.volumeLook?.shadows).toBe(false);
     // The surfaces stand aside; the structure pointed at in the tab is drawn, solid, inside the volume.
     expect(look(scene, '0/total/1')).toEqual([false, 1]);
@@ -1045,19 +1046,19 @@ describe("the 3D view's volume (D-386)", () => {
     const given = scene.volumeLooks;
     act(() => {
       fireEvent.change(column.querySelector('[data-rs-anatomy-3d-preset]')!, {
-        target: { value: 'CT-AAA' },
+        target: { value: 'CT-Bone' },
       });
     });
-    expect(scene.volumeLook?.preset.name).toBe('CT-AAA');
+    expect(scene.volumeLook?.preset.name).toBe('CT-Bone');
     act(() => {
       fireEvent.click(column.querySelector('[data-rs-anatomy-3d-shadows]')!);
     });
     expect(scene.volumeLook?.shadows).toBe(true);
     expect(scene.volumeLooks).toBe(given + 2);
-    expect(JSON.parse(v.stored()!)).toEqual({ preset: 'CT-AAA', table: true, shadows: true });
+    expect(JSON.parse(v.stored()!)).toEqual({ preset: 'CT-Bone', table: true, shadows: true });
     expect(anatomy3dHarness()).toMatchObject({
       mode: 'volume',
-      volume: { visible: true, dims: [8, 6, 5], preset: 'CT-AAA', shadows: true },
+      volume: { visible: true, dims: [8, 6, 5], preset: 'CT-Bone', shadows: true },
       volumeSource: {
         volumes: [{ status: 'ready', images: 5, table: { voxels: 40, hidden: false } }],
       },

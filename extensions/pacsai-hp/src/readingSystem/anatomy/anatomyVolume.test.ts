@@ -2,6 +2,7 @@ import {
   AIR_HU,
   BODY_GRID,
   DEFAULT_LOOK,
+  LARGE_VOXEL_BUDGET,
   MAX_UPSAMPLE,
   VOLUME_PRESETS,
   VOXEL_BUDGET,
@@ -18,6 +19,7 @@ import {
   planDisplay,
   readLook,
   setTableShown,
+  volumeBudgetFor,
   volumeStatusLine,
   type DisplayPlan,
   type VolumeGrid,
@@ -124,18 +126,31 @@ describe('gridAxes', () => {
 });
 
 describe('planDisplay: the display grid within the budget', () => {
-  it('gives a thick series slices between its slices, near square, halving the pixels to fit', () => {
-    const plan = planDisplay([512, 512, 114], [0.8, 0.8, 5]);
-    expect(plan).toMatchObject({
-      inPlane: 2,
-      upsample: 3,
+  it("keeps a thick series' own pixels, and adds as many slices between its slices as fit (D-388)", () => {
+    // Dev's 111-image study: 645 x 512 pixels of 0.64 mm, 5 mm slices.
+    const large = planDisplay([645, 512, 111], [0.64, 0.64, 5], LARGE_VOXEL_BUDGET);
+    expect(large).toMatchObject({
+      inPlane: 1,
+      upsample: 4,
       slab: 1,
-      dims: [256, 256, 340],
+      dims: [645, 512, 441],
       fits: true,
     });
-    expect(plan.spacing[0]).toBeCloseTo(1.6);
-    expect(plan.spacing[2]).toBeCloseTo(5 / 3);
-    expect(plan.voxels).toBeLessThanOrEqual(VOXEL_BUDGET);
+    expect(large.spacing).toEqual([0.64, 0.64, 1.25]);
+    // The smaller budget drops the added slices, never the pixels.
+    expect(planDisplay([645, 512, 111], [0.64, 0.64, 5])).toMatchObject({
+      inPlane: 1,
+      upsample: 1,
+      dims: [645, 512, 111],
+    });
+    const first = planDisplay([512, 512, 114], [0.95, 0.95, 5]);
+    expect(first).toMatchObject({ inPlane: 1, upsample: 2, dims: [512, 512, 227] });
+    expect(first.voxels).toBeLessThanOrEqual(VOXEL_BUDGET);
+    expect(planDisplay([512, 512, 114], [0.95, 0.95, 5], LARGE_VOXEL_BUDGET)).toMatchObject({
+      inPlane: 1,
+      upsample: 4,
+      dims: [512, 512, 453],
+    });
   });
 
   it('adds at most MAX_UPSAMPLE steps, and none to slices close enough', () => {
@@ -149,9 +164,18 @@ describe('planDisplay: the display grid within the budget', () => {
     expect(planDisplay([512, 512, 120], [0.8, 0.8, 1.5]).upsample).toBe(1);
   });
 
-  it('halves the pixels of a thin series before its slices', () => {
-    const plan = planDisplay([512, 512, 500], [0.8, 0.8, 1]);
-    expect(plan).toMatchObject({ inPlane: 2, upsample: 1, slab: 1, dims: [256, 256, 500] });
+  it('halves the pixels of a series too large by itself, a thin one before its slices', () => {
+    expect(planDisplay([512, 512, 500], [0.8, 0.8, 1])).toMatchObject({
+      inPlane: 2,
+      upsample: 1,
+      slab: 1,
+      dims: [256, 256, 500],
+    });
+    // Within the larger budget the same series is drawn as it is.
+    expect(planDisplay([512, 512, 500], [0.8, 0.8, 1], LARGE_VOXEL_BUDGET)).toMatchObject({
+      inPlane: 1,
+      dims: [512, 512, 500],
+    });
   });
 
   it("averages a whole body's thin slices in slabs once they are finer than its pixels", () => {
@@ -172,6 +196,17 @@ describe('planDisplay: the display grid within the budget', () => {
     expect(plan.fits).toBe(true);
     const wide = planDisplay([4096, 4096, 10], [0.1, 0.1, 0.2], VOXEL_BUDGET, 1024);
     expect(wide.dims[0]).toBeLessThanOrEqual(1024);
+    // Added slices never pass it either.
+    expect(
+      planDisplay([64, 64, 400], [0.5, 0.5, 10], LARGE_VOXEL_BUDGET, 1024).dims[2]
+    ).toBeLessThanOrEqual(1024);
+  });
+
+  it('takes the larger budget only where the browser says it has 8 GB or more', () => {
+    expect(volumeBudgetFor(8)).toBe(LARGE_VOXEL_BUDGET);
+    expect(volumeBudgetFor(4)).toBe(VOXEL_BUDGET);
+    expect(volumeBudgetFor(undefined)).toBe(VOXEL_BUDGET);
+    expect(volumeBudgetFor('8')).toBe(VOXEL_BUDGET);
   });
 });
 
@@ -274,30 +309,42 @@ describe('createZResampler', () => {
     expect(run([[0], [10], [20], [40], [99]], 1, 2)).toEqual([[5], [30]]);
   });
 
-  it('keeps every slice exactly, and a straight run straight', () => {
-    const out = run([[0], [100], [200], [300]], 4);
-    expect(out.map(s => s[0])).toEqual([
-      0, 25, 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300,
-    ]);
+  it('keeps a straight run straight away from the ends, and leans each end toward its neighbour', () => {
+    const out = run([[0], [100], [200], [300], [400], [500]], 4).map(s => s[0]);
+    expect(out).toHaveLength(21);
+    // From the second slice to the fifth, a weighted mean of a straight run is the run itself.
+    for (let j = 4; j <= 16; j++) {
+      expect(out[j]).toBe(25 * j);
+    }
+    // An end has no slice beyond it: it stands in for one, so it leans in by a sixth of a step.
+    expect(out[0]).toBe(17);
+    expect(out[20]).toBe(483);
   });
 
-  it('never rings: a step stays within its two slices and never turns back', () => {
+  it('never rings and never steps: a step stays within its slices and rises smoothly', () => {
     const step = run([[-1000], [-1000], [-1000], [1000], [1000], [1000]], 4).map(s => s[0]);
     expect(Math.min(...step)).toBe(-1000);
     expect(Math.max(...step)).toBe(1000);
-    for (let n = 1; n < step.length; n++) {
-      expect(step[n]).toBeGreaterThanOrEqual(step[n - 1]);
-    }
-    // A peak is no higher than its slice either.
+    const rises = step.slice(1).map((v, n) => v - step[n]);
+    rises.forEach(r => expect(r).toBeGreaterThanOrEqual(0));
+    // Smooth: the rise grows and shrinks step by step over three slices, not all at the middle.
+    expect(rises.filter(r => r > 0).length).toBeGreaterThanOrEqual(10);
+    // A one-slice peak is softened along the body, never raised: two thirds of its height at most.
     const peak = run([[0], [0], [500], [0], [0]], 3).map(s => s[0]);
-    expect(Math.max(...peak)).toBe(500);
+    expect(Math.max(...peak)).toBe(333);
     expect(Math.min(...peak)).toBe(0);
   });
 
   it('handles one, two and three slices', () => {
     expect(run([[7]], 3)).toEqual([[7]]);
-    expect(run([[0], [30]], 3).map(s => s[0])).toEqual([0, 10, 20, 30]);
-    expect(run([[0], [30], [60]], 3).map(s => s[0])).toEqual([0, 10, 20, 30, 40, 50, 60]);
+    const two = run([[0], [30]], 3).map(s => s[0]);
+    expect(two).toEqual([5, 11, 19, 25]);
+    const three = run([[0], [30], [60]], 3).map(s => s[0]);
+    expect(three).toHaveLength(7);
+    expect(three[3]).toBe(30);
+    for (let n = 1; n < three.length; n++) {
+      expect(three[n]).toBeGreaterThan(three[n - 1]);
+    }
   });
 });
 
