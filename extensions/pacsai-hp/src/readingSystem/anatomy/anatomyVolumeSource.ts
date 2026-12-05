@@ -5,10 +5,10 @@
  *
  * Only when a reader asks for the volume (the 3D view's Volume switch), never
  * when a study opens: a thin series is hundreds of megabytes. The images come
- * through the viewer's own loader (the session hands in cornerstone's, through
- * its request pool as prefetches, so the reader's own scrolling goes first),
- * asked for in slice order a few ahead of the one being laid; an image the
- * stacks have read already comes from their cache.
+ * through the viewer's own loader (the session hands in cornerstone's, which
+ * fetches them after the stacks' own: volumeLoader, D-387), asked for in slice
+ * order a few ahead of the one being laid, so only that window is in flight;
+ * an image the stacks have read already comes from their cache.
  *
  * The images must lie on the series' labelmap grid as the anatomy layers'
  * do (placeSlices); a series that does not is refused with why, and so is a
@@ -100,10 +100,18 @@ const IDLE: VolumeState = { status: 'idle' };
 const gridKey = (seriesUID: string, grid: VolumeGrid) =>
   `${seriesUID}|${grid.shape.join('x')}|${grid.affineRAS.flat().join(',')}`;
 
+/** A read's images: asked for, answered and failed (counts, for the harness while it reads). */
+interface Reads {
+  asked: number;
+  answered: number;
+  failed: number;
+}
+
 interface Entry {
   key: string;
   token: object;
   state: VolumeState;
+  reads: Reads;
 }
 
 export function createVolumeSource(deps: VolumeSourceDeps): VolumeSource {
@@ -128,7 +136,13 @@ export function createVolumeSource(deps: VolumeSourceDeps): VolumeSource {
     listeners.forEach(l => l());
   };
 
-  async function build(seriesUID: string, grid: VolumeGrid, maxDim: number, token: object) {
+  async function build(
+    seriesUID: string,
+    grid: VolumeGrid,
+    maxDim: number,
+    token: object,
+    reads: Reads
+  ) {
     const alive = () => entries.get(seriesUID)?.token === token;
     const set = (state: VolumeState) => {
       const e = entries.get(seriesUID);
@@ -172,8 +186,13 @@ export function createVolumeSource(deps: VolumeSourceDeps): VolumeSource {
     const ask = (k: number) => {
       if (k < nK && !asked[k]) {
         const p = deps.loadImage(ids[placed.slot[k]], cancelled);
-        // Awaited in order below; a later one failing first is not left unhandled meanwhile.
-        p.catch(() => undefined);
+        reads.asked++;
+        // Counted as it settles; awaited in order below, so a later one failing first is not left
+        // unhandled meanwhile.
+        p.then(
+          () => void reads.answered++,
+          () => void reads.failed++
+        );
         asked[k] = p;
       }
     };
@@ -272,13 +291,15 @@ export function createVolumeSource(deps: VolumeSourceDeps): VolumeSource {
         return;
       }
       const token = {};
+      const reads: Reads = { asked: 0, answered: 0, failed: 0 };
       entries.set(seriesUID, {
         key,
         token,
         state: { status: 'loading', read: 0, total: grid.shape[0] },
+        reads,
       });
       bump();
-      build(seriesUID, grid, maxDim, token).catch(() => {
+      build(seriesUID, grid, maxDim, token, reads).catch(() => {
         const e = entries.get(seriesUID);
         if (e && e.token === token) {
           e.state = { status: 'failed', reason: 'the volume could not be built' };
@@ -337,7 +358,9 @@ export function createVolumeSource(deps: VolumeSourceDeps): VolumeSource {
           if (s.status !== 'ready') {
             return {
               status: s.status,
-              ...(s.status === 'loading' ? { read: s.read, total: s.total } : {}),
+              ...(s.status === 'loading'
+                ? { read: s.read, total: s.total, reads: { ...e.reads } }
+                : {}),
             };
           }
           const v = s.volume;

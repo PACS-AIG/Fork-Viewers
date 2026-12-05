@@ -120,8 +120,8 @@ export interface CornerstoneApi {
    */
   primaryTool?: (element: HTMLElement) => string | null | undefined;
   /**
-   * D-386, the 3D view's volume: reads an image through cornerstone's loader (its request pool,
-   * as a prefetch, so the reader's scrolling goes first); null when given up before it was read.
+   * D-386, the 3D view's volume: reads an image through cornerstone's loader, after the stacks'
+   * own reads (volumeLoader, D-387); null when given up before it was asked for.
    */
   loadImage?: (imageId: string, isCancelled: () => boolean) => Promise<LoadedImage | null>;
   /** D-386: cornerstone's volume rendering presets (its VIEWPORT_PRESETS). */
