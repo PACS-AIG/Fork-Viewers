@@ -353,6 +353,7 @@ export function createVolumeSource(deps: VolumeSourceDeps): VolumeSource {
     harnessState() {
       return {
         look,
+        budget,
         volumes: [...entries.values()].map(e => {
           const s = e.state;
           if (s.status !== 'ready') {

@@ -1122,7 +1122,7 @@ export function defineAnatomyTest(want: 'cpu' | 'gpu'): void {
     await expect.poll(view3d, { timeout: 30_000 }).toMatchObject({
       mode: 'volume',
       visibleActors: 0,
-      volume: { visible: true, dims: [SIZE, SIZE, SLICES], preset: 'CT-Bone', shadows: false },
+      volume: { visible: true, dims: [SIZE, SIZE, SLICES], preset: 'CT-AAA', shadows: false },
       volumeSource: {
         volumes: [
           {
@@ -1164,9 +1164,9 @@ export function defineAnatomyTest(want: 'cpu' | 'gpu'): void {
     await tableSwitch.click();
     await expect.poll(() => middleRed(page, volumeView)).toBeLessThan(bodyOnly + 3);
     // Soft shadows on a shaded preset.
-    await overlay.locator('[data-rs-anatomy-3d-preset]').selectOption('CT-AAA');
+    await overlay.locator('[data-rs-anatomy-3d-preset]').selectOption('CT-Bone');
     await overlay.locator('[data-rs-anatomy-3d-shadows]').click();
-    await expect.poll(view3d).toMatchObject({ volume: { preset: 'CT-AAA', shadows: true } });
+    await expect.poll(view3d).toMatchObject({ volume: { preset: 'CT-Bone', shadows: true } });
     // Back to the surfaces: the volume hidden, the organs drawn again.
     await overlay.locator('[data-rs-anatomy-3d-mode="surfaces"]').click();
     await expect

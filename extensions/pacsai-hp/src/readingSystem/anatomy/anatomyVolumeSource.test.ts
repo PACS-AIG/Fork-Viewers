@@ -137,7 +137,7 @@ describe('the volume source', () => {
     source.setLook({ table: true });
     expect(v.values[tableVoxel]).toBe(101);
     expect(v.revision).toBe(1);
-    expect(JSON.parse(f.stored()!)).toEqual({ preset: 'CT-Bone', table: true, shadows: false });
+    expect(JSON.parse(f.stored()!)).toEqual({ preset: 'CT-AAA', table: true, shadows: false });
     // A new page reads the look back, and builds with the table shown.
     const again = createVolumeSource(fakeDeps(s, { stored: f.stored() }).deps);
     expect(again.look().table).toBe(true);

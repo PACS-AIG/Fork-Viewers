@@ -33,6 +33,7 @@ import {
 } from './anatomy/anatomyOverlay';
 import { anatomy3dHarness, setVolumeSource } from './anatomy/Anatomy3DView';
 import { createVolumeSource, type VolumeSource } from './anatomy/anatomyVolumeSource';
+import { volumeBudgetFor } from './anatomy/anatomyVolume';
 import type { ImageGeometry } from './anatomy/anatomyGeometry';
 import {
   ANATOMY3D_SETTING_KEY,
@@ -475,6 +476,10 @@ function ensureVolumeSource(win: Window): void {
       },
     },
     presets: api.volumePresets ?? [],
+    // The larger budget where the browser says it has 8 GB or more (D-388).
+    budget: volumeBudgetFor(
+      (win.navigator as { deviceMemory?: unknown } | undefined)?.deviceMemory
+    ),
   });
   setVolumeSource(volumes);
 }

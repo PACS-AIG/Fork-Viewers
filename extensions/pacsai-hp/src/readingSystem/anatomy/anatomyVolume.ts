@@ -12,17 +12,21 @@
  *   1. placeSlices: every image of the series on one slice of its labelmap's
  *      grid, its columns along the grid's columns and its rows along its rows
  *      (either way round), each slice filled once; else no volume, with why.
- *   2. planDisplay: a grid within a voxel budget (VOXEL_BUDGET, to be measured
- *      on dev's build): pixels averaged in blocks of 2, 4 or 8, slices thin
- *      against the pixels averaged in slabs, and slices more than
- *      UPSAMPLE_WHEN times the pixel apart given up to MAX_UPSAMPLE - 1 slices
- *      between each two: the CT's counterpart of D-345's interpolation of the
- *      masks between slices.
- *   3. createZResampler: the slices between come from a monotone cubic along
- *      the body (Fritsch and Carlson's, with PCHIP's harmonic-mean slopes),
- *      which never leaves the range of the two slices it lies between, so a
- *      bone's edge does not ring. It adds no detail the slices did not record;
- *      it takes away the terraces a thick series draws.
+ *   2. planDisplay: a grid within a voxel budget (volumeBudgetFor: the
+ *      larger one on a machine with 8 GB or more). The series' own pixels are
+ *      kept (D-388): first the series alone is fitted (slices thin against
+ *      the pixels averaged in slabs, else pixels averaged in blocks of 2, 4 or
+ *      8), and only then do slices more than UPSAMPLE_WHEN times the pixel
+ *      apart get up to MAX_UPSAMPLE - 1 slices between each two, as many as
+ *      the budget leaves room for: the CT's counterpart of D-345's
+ *      interpolation of the masks between slices.
+ *   3. createZResampler: the slices between come from a cubic B-spline along
+ *      the body (D-388), whose every value is a weighted mean of the four
+ *      slices around it, so it never leaves their range and a bone's edge does
+ *      not ring, and which bends smoothly through every slice, so a sloping
+ *      edge does not step from slice to slice. It adds no detail the slices
+ *      did not record, and softens a little along the body, where a thick
+ *      series holds none.
  *   4. The table: D-091's body window (voxels above -500 HU, their largest
  *      26-connected part, holes filled on each acquired slice), on blocks of
  *      pixels (BODY_GRID of them across at most) and grown by one block so the
@@ -45,6 +49,17 @@ import {
 
 /** At most this many voxels in a display volume (16-bit: twice this in bytes on the graphics card). */
 export const VOXEL_BUDGET = 64 * 1024 * 1024;
+/** On a machine with 8 GB or more (D-388): about 320 MB on the graphics card, the same in the page. */
+export const LARGE_VOXEL_BUDGET = 160 * 1024 * 1024;
+
+/**
+ * The budget for this machine: the larger one where the browser says it has
+ * 8 GB or more (navigator.deviceMemory, which says at most 8), else the
+ * smaller one, also where the browser does not say.
+ */
+export function volumeBudgetFor(deviceMemory: unknown): number {
+  return typeof deviceMemory === 'number' && deviceMemory >= 8 ? LARGE_VOXEL_BUDGET : VOXEL_BUDGET;
+}
 /** WebGL 2's 3D textures are this long on most graphics cards; the scene gives its own. */
 export const MAX_TEXTURE_DIM = 2048;
 /** Pixels are averaged in blocks of at most this many across. */
@@ -227,9 +242,14 @@ export interface DisplayPlan {
 
 /**
  * The display grid for a native grid of `dims` (columns, rows, slices) and
- * `spacing` (mm): the finest within `budget` voxels and `maxDim` along every
- * axis, near square where the series allows it. A thick series' slices get
- * slices between them; a large series loses its finer axis first.
+ * `spacing` (mm), within `budget` voxels and `maxDim` along every axis (D-388):
+ *   1. the series alone, kept as it is when it fits; else its finer axis
+ *      gives first: slices thinner than the pixels averaged in slabs, else
+ *      pixels averaged in blocks of 2, 4 or 8;
+ *   2. then, on slices more than UPSAMPLE_WHEN times the pixel apart, slices
+ *      between each two: as many as make it near square (MAX_UPSAMPLE - 1 at
+ *      most), fewer while they do not fit, none when not even one does.
+ * So the series' own pixels are never averaged to make room for added slices.
  */
 export function planDisplay(
   dims: [number, number, number],
@@ -239,43 +259,46 @@ export function planDisplay(
 ): DisplayPlan {
   const [nI, nJ, nK] = dims;
   const [sI, sJ, sK] = spacing;
-  let f = 1;
-  let s = 1;
-  for (;;) {
-    const pixel = Math.max(sI, sJ) * f;
-    const up =
-      s === 1 && nK > 1 && sK > UPSAMPLE_WHEN * pixel
-        ? Math.max(1, Math.min(MAX_UPSAMPLE, Math.round(sK / pixel)))
-        : 1;
+  const size = (f: number, s: number, up: number) => {
     const dI = Math.max(1, Math.floor(nI / f));
     const dJ = Math.max(1, Math.floor(nJ / f));
     const dK = up > 1 ? (nK - 1) * up + 1 : Math.max(1, Math.floor(nK / s));
     const voxels = dI * dJ * dK;
-    const wide = Math.max(dI, dJ) > maxDim;
-    const long = dK > maxDim;
-    const fits = voxels <= budget && !wide && !long;
-    const zMm = up > 1 ? sK / up : sK * s;
-    if (fits || (f >= MAX_IN_PLANE && s >= nK)) {
-      return {
-        inPlane: f,
-        upsample: up,
-        slab: s,
-        dims: [dI, dJ, dK],
-        spacing: [sI * f, sJ * f, zMm],
-        voxels,
-        fits,
-      };
-    }
-    if (wide && f < MAX_IN_PLANE) {
+    return { dI, dJ, dK, voxels, fits: voxels <= budget && Math.max(dI, dJ, dK) <= maxDim };
+  };
+  // 1. The series alone.
+  let f = 1;
+  let s = 1;
+  while (!size(f, s, 1).fits && (f < MAX_IN_PLANE || s < nK)) {
+    const { dI, dJ, dK } = size(f, s, 1);
+    const pixel = Math.max(sI, sJ) * f;
+    if (Math.max(dI, dJ) > maxDim && f < MAX_IN_PLANE) {
       f *= 2;
-    } else if (up === 1 && s < nK && (long || zMm < pixel || f >= MAX_IN_PLANE)) {
+    } else if (s < nK && (dK > maxDim || sK * s < pixel || f >= MAX_IN_PLANE)) {
       s += 1;
-    } else if (f < MAX_IN_PLANE) {
-      f *= 2;
     } else {
-      s += 1;
+      f *= 2;
     }
   }
+  // 2. Slices between thick slices, as many as fit.
+  const pixel = Math.max(sI, sJ) * f;
+  let up = 1;
+  if (s === 1 && nK > 1 && sK > UPSAMPLE_WHEN * pixel) {
+    up = Math.max(1, Math.min(MAX_UPSAMPLE, Math.round(sK / pixel)));
+    while (up > 1 && !size(f, 1, up).fits) {
+      up--;
+    }
+  }
+  const grid = size(f, s, up);
+  return {
+    inPlane: f,
+    upsample: up,
+    slab: s,
+    dims: [grid.dI, grid.dJ, grid.dK],
+    spacing: [sI * f, sJ * f, up > 1 ? sK / up : sK * s],
+    voxels: grid.voxels,
+    fits: grid.fits,
+  };
 }
 
 /** Where a display grid lies (LPS), for vtk.js: its first voxel, spacing and unit axes. */
@@ -364,9 +387,6 @@ export function blockMeans(
 
 const toInt16 = (x: number) => (x > 32767 ? 32767 : x < -32768 ? -32768 : Math.round(x));
 
-/** PCHIP's slope at a point between two secants: their harmonic mean when they agree in sign, else flat. */
-const harmonic = (a: number, b: number) => (a * b > 0 ? (2 * a * b) / (a + b) : 0);
-
 export interface ZResampler {
   /** The next slice's display values (slices in order, first to last). */
   push(slice: Float32Array): void;
@@ -376,9 +396,10 @@ export interface ZResampler {
 
 /**
  * Lays a series' slices, one at a time in order, into `out` along the body:
- * as they are (upsample 1, slab 1), averaged `slab` at a time, or with
- * `upsample - 1` slices between each two from the monotone cubic. A slice's
- * values are `plane` long; `slices` is how many will come.
+ * as they are (upsample 1, slab 1), averaged `slab` at a time, or `upsample`
+ * steps from each slice to the next along a cubic B-spline (D-388), whose
+ * every value, a slice's own included, is a weighted mean of the four slices
+ * around it. A slice's values are `plane` long; `slices` is how many will come.
  */
 export function createZResampler({
   plane,
@@ -396,69 +417,74 @@ export function createZResampler({
   const outSlices = out.length / plane;
   let received = 0;
   if (upsample > 1) {
-    // The cubic's window: the slices before and after the two an interval lies between.
-    const window: Float32Array[] = [];
-    let first = 0; // the window's first slice's index
-    const basis = Array.from({ length: upsample - 1 }, (_, q) => {
-      const t = (q + 1) / upsample;
+    // The uniform cubic B-spline's weights at each step of an interval (t = q / upsample), for the slices
+    // before it, at its start, at its end and after it: never negative, summing to 1.
+    const basis = Array.from({ length: upsample }, (_, q) => {
+      const t = q / upsample;
       const t2 = t * t;
       const t3 = t2 * t;
-      return [2 * t3 - 3 * t2 + 1, t3 - 2 * t2 + t, -2 * t3 + 3 * t2, t3 - t2];
+      const u = 1 - t;
+      return [
+        (u * u * u) / 6,
+        (3 * t3 - 6 * t2 + 4) / 6,
+        (-3 * t3 + 3 * t2 + 3 * t + 1) / 6,
+        t3 / 6,
+      ];
     });
-    const copy = (k: number, y: Float32Array) => {
-      const at = k * upsample * plane;
+    const weighted = (
+      at: number,
+      w: number[],
+      a: Float32Array,
+      b: Float32Array,
+      c: Float32Array,
+      d: Float32Array
+    ) => {
+      const base = at * plane;
       for (let p = 0; p < plane; p++) {
-        out[at + p] = toInt16(y[p]);
+        out[base + p] = toInt16(w[0] * a[p] + w[1] * b[p] + w[2] * c[p] + w[3] * d[p]);
       }
     };
-    /** The interval from slice a to a + 1, with the slices around it where they exist. */
+    /** Interval a, from slice a to a + 1, from the slices a - 1 to a + 2 (an end's slice standing in past it). */
     const interval = (
       a: number,
-      before: Float32Array | null,
+      before: Float32Array,
       y0: Float32Array,
       y1: Float32Array,
-      after: Float32Array | null
+      after: Float32Array
     ) => {
-      copy(a, y0);
-      const base = a * upsample * plane;
-      for (let p = 0; p < plane; p++) {
-        const d = y1[p] - y0[p];
-        const m0 = before ? harmonic(y0[p] - before[p], d) : d;
-        const m1 = after ? harmonic(d, after[p] - y1[p]) : d;
-        for (let q = 0; q < basis.length; q++) {
-          const [h00, h10, h01, h11] = basis[q];
-          out[base + (q + 1) * plane + p] = toInt16(
-            h00 * y0[p] + h10 * m0 + h01 * y1[p] + h11 * m1
-          );
-        }
+      for (let q = 0; q < upsample; q++) {
+        weighted(a * upsample + q, basis[q], before, y0, y1, after);
       }
     };
+    // The last four slices received.
+    const window: Float32Array[] = [];
     return {
       push(slice) {
         window.push(slice);
-        received++;
-        // With slices a-1, a, a+1 and a+2 in hand, the interval from a to a+1 is known.
-        if (window.length === 4) {
-          interval(first + 1, window[0], window[1], window[2], window[3]);
+        if (window.length > 4) {
           window.shift();
-          first++;
-        } else if (window.length === 3 && first === 0 && received === 3) {
-          interval(0, null, window[0], window[1], window[2]);
+        }
+        received++;
+        // With slices k - 3 to k in hand, the interval from k - 2 to k - 1 is known.
+        const k = received - 1;
+        if (k >= 2) {
+          const n = window.length;
+          const y0 = window[n - 3];
+          interval(k - 2, n >= 4 ? window[n - 4] : y0, y0, window[n - 2], window[n - 1]);
         }
       },
       finish() {
+        const n = window.length;
         if (received === 1) {
-          copy(0, window[0]);
+          weighted(0, [0, 1, 0, 0], window[0], window[0], window[0], window[0]);
           return;
         }
-        // The intervals not yet laid: the last one (and the first, in a two-slice series).
-        if (received === 2) {
-          interval(0, null, window[0], window[1], null);
-        } else {
-          const n = window.length;
-          interval(first + n - 2, window[n - 3] ?? null, window[n - 2], window[n - 1], null);
-        }
-        copy(received - 1, window[window.length - 1]);
+        // The last interval (the last slice standing in past it), then the last slice itself.
+        const last = window[n - 1];
+        const prev = window[n - 2];
+        const before = n >= 3 ? window[n - 3] : prev;
+        interval(received - 2, before, prev, last, last);
+        weighted((received - 1) * upsample, [0, 1 / 6, 4 / 6, 1 / 6], before, prev, last, last);
       },
     };
   }
@@ -871,8 +897,10 @@ export function parsePreset(p: VolumePreset | null | undefined): ParsedPreset | 
 
 /** The presets the 3D view offers (Cornerstone's, by name), in the menu's order, and what the menu calls them. */
 export const VOLUME_PRESETS: Array<{ name: string; label: string }> = [
-  { name: 'CT-Bone', label: 'Bone' },
-  { name: 'CT-AAA', label: 'Vessels and bone' },
+  // Bone and enhanced vessels from 143 HU up; first, and the default (D-388).
+  { name: 'CT-AAA', label: 'Bone and vessels' },
+  // From -16 HU up: the soft tissue too, a shell of skin over the bone.
+  { name: 'CT-Bone', label: 'Bone and skin' },
   { name: 'CT-Cardiac', label: 'Heart and vessels' },
   { name: 'CT-Liver-Vasculature', label: 'Liver vessels' },
   { name: 'CT-Muscle', label: 'Muscle' },
@@ -889,7 +917,7 @@ export interface VolumeLook {
   shadows: boolean;
 }
 
-export const DEFAULT_LOOK: VolumeLook = { preset: 'CT-Bone', table: false, shadows: false };
+export const DEFAULT_LOOK: VolumeLook = { preset: 'CT-AAA', table: false, shadows: false };
 
 export function readLook(raw: string | null | undefined): VolumeLook {
   try {
