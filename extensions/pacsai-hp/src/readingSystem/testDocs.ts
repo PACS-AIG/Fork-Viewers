@@ -4,6 +4,7 @@
  * from the reading system's own fixtures. Only the tests import this file.
  */
 import type {
+  RsCandidate,
   RsEvidenceView,
   RsInbox,
   RsReport,
@@ -238,6 +239,33 @@ export function makeEvidence(over: Partial<RsEvidenceView> = {}): RsEvidenceView
         },
       ],
     },
+    ...over,
+  };
+}
+
+/**
+ * A localized candidate (1.4) as 1.23 publishes it: by default one the
+ * detector alone found, below its operating point (a possible mark). Made-up
+ * ids; the observation id is only a key.
+ */
+export function makeCandidate(
+  over: Partial<RsCandidate> & Record<string, unknown> = {}
+): RsCandidate {
+  return {
+    entryId: 'C1',
+    findingId: 'finding-c1',
+    observationId: 'obs-c1',
+    section: 'kidneys',
+    location: {
+      organ: 'kidney',
+      laterality: 'left',
+      subLocation: 'lower',
+      overlap: [],
+      state: null,
+    },
+    geometry: ['box'],
+    sourceKinds: ['detector'],
+    detectorSupport: 'below_operating_point',
     ...over,
   };
 }

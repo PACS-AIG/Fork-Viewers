@@ -18,6 +18,13 @@
  * revision moved (the targets still hold the revisions it was drawn against),
  * else the reader is asked to mark the lesion again.
  *
+ * RS-29: which lesions are possible marks (the kidney detector's weaker tier,
+ * rsCandidates) comes from the evidence view, apart from the targets: the
+ * session hands in their observation ids (setPossible), and a target is one
+ * when its observation is among them and the report does not state it
+ * (isPossible). The overlay draws a possible mark's outline dashed and the
+ * bar says "possible" while it is in hand; nothing else changes.
+ *
  * Pure: the client, the clock, the timers and the keep are handed in.
  */
 import type { Vec3 } from '../anatomy/anatomyGeometry';
@@ -86,6 +93,11 @@ export interface RefineView {
   withheld: RefineWithheld[];
   /** Entries the viewer could not read (left out). */
   dropped: number;
+  /**
+   * RS-29: the observations of the evidence view's possible marks (keys
+   * only: never shown, logged or read for meaning).
+   */
+  possible: ReadonlySet<string>;
   /** The tool is the active mouse tool. */
   armed: boolean;
   phase: RefinePhase;
@@ -128,6 +140,8 @@ export interface RefineStore {
   leave(): void;
   /** Read the targets again (the published revision moved, or a keep went). */
   refresh(): Promise<void>;
+  /** RS-29: the observations of the evidence view's possible marks (rsCandidates.possibleMarkIds). */
+  setPossible(observationIds: ReadonlySet<string>): void;
   setArmed(armed: boolean): void;
   /** The mouse went down on a viewport showing the series' own slices. */
   beginMark(viewportId: string, world: Vec3): void;
@@ -177,6 +191,19 @@ export function describePreview(p: RefinePreview): string {
   return parts.join('; ');
 }
 
+const NONE: ReadonlySet<string> = new Set();
+
+/**
+ * Whether a lesion is a possible mark (RS-29): its observation is one of the
+ * evidence view's possible marks, and the report does not state it.
+ */
+export function isPossible(
+  view: Pick<RefineView, 'possible'>,
+  target: Pick<RefineTarget, 'observationId' | 'reported'> | null | undefined
+): boolean {
+  return !!target && !target.reported && view.possible.has(target.observationId);
+}
+
 const idleFields = {
   phase: 'idle' as RefinePhase,
   viewportId: null,
@@ -215,6 +242,7 @@ export function createRefineStore(deps: RefineStoreDeps): RefineStore {
     targets: [],
     withheld: [],
     dropped: 0,
+    possible: NONE,
     armed: false,
     ...idleFields,
   };
@@ -405,6 +433,7 @@ export function createRefineStore(deps: RefineStoreDeps): RefineStore {
         targets: [],
         withheld: [],
         dropped: 0,
+        possible: NONE,
       };
       notify();
       void load(generation);
@@ -421,10 +450,18 @@ export function createRefineStore(deps: RefineStoreDeps): RefineStore {
         targets: [],
         withheld: [],
         dropped: 0,
+        possible: NONE,
       };
       notify();
     },
     refresh: () => load(generation),
+    setPossible(ids) {
+      const held = view.possible;
+      if (ids.size === held.size && [...ids].every(id => held.has(id))) {
+        return;
+      }
+      set({ possible: ids.size ? new Set(ids) : NONE });
+    },
     setArmed(armed) {
       if (armed === view.armed) {
         return;
@@ -627,6 +664,8 @@ export function createRefineStore(deps: RefineStoreDeps): RefineStore {
       targets: view.targets.length,
       withheld: view.withheld.length,
       dropped: view.dropped,
+      // How many of the targets are possible marks (counts only, never an id).
+      possible: view.targets.filter(p => isPossible(view, p.target)).length,
       armed: view.armed,
       phase: view.phase,
       mark: view.mark?.type ?? null,
@@ -635,6 +674,7 @@ export function createRefineStore(deps: RefineStoreDeps): RefineStore {
             kind: view.target.kind,
             label: view.target.label,
             maskRevision: view.target.maskRevision,
+            possible: isPossible(view, view.target),
           }
         : null,
       previewVoxels: view.preview?.unpacked.voxels ?? null,

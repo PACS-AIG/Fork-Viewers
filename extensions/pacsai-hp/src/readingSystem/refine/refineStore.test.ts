@@ -1,5 +1,10 @@
 import { readSegmentAnswer, type SegmentAnswer, type SegmentRequest } from './refineContract';
-import { createRefineStore, describePreview, type RefineStoreDeps } from './refineStore';
+import {
+  createRefineStore,
+  describePreview,
+  isPossible,
+  type RefineStoreDeps,
+} from './refineStore';
 import { RsHttpError } from '../rsClient';
 import {
   FOR,
@@ -471,6 +476,68 @@ describe('refine store', () => {
     );
   });
 
+  it('knows a possible mark by the observation the evidence view names (RS-29)', async () => {
+    const s = await ready();
+    const target = s.store.getView().targets[0].target;
+    expect(isPossible(s.store.getView(), target)).toBe(false);
+    s.store.setPossible(new Set([target.observationId]));
+    expect(isPossible(s.store.getView(), target)).toBe(true);
+    expect(s.store.harnessState()).toMatchObject({ targets: 1, possible: 1 });
+    // In hand, the harness says so; the refine itself is as any other's.
+    await boxAround(s);
+    expect(s.requests).toHaveLength(1);
+    expect(s.requests[0].parent_observation_id).toBe(target.observationId);
+    expect(s.store.getView().phase).toBe('preview');
+    expect(s.store.harnessState()).toMatchObject({ target: { possible: true } });
+    // Another observation's possible mark is not this one.
+    s.store.setPossible(new Set(['another-observation']));
+    expect(isPossible(s.store.getView(), target)).toBe(false);
+    expect(s.store.harnessState()).toMatchObject({ possible: 0, target: { possible: false } });
+  });
+
+  it('never calls a lesion the report states a possible mark', async () => {
+    const s = setup();
+    s.setTargets(
+      makeTargets([
+        makeTarget(
+          { entryId: 'entry-1', kind: 'finding', reported: true },
+          disc([10, 12], 2.2, [2])
+        ),
+      ])
+    );
+    s.store.enter(STUDY);
+    await flush();
+    const target = s.store.getView().targets[0].target;
+    s.store.setPossible(new Set([target.observationId]));
+    expect(isPossible(s.store.getView(), target)).toBe(false);
+    expect(isPossible(s.store.getView(), null)).toBe(false);
+  });
+
+  it('tells no one when the possible marks did not change, and forgets them with the study', async () => {
+    const s = await ready();
+    const seen: number[] = [];
+    s.store.subscribe(() => seen.push(s.store.version()));
+    s.store.setPossible(new Set(['obs-1']));
+    s.store.setPossible(new Set(['obs-1']));
+    s.store.setPossible(new Set());
+    s.store.setPossible(new Set());
+    expect(seen).toHaveLength(2);
+    s.store.setPossible(new Set(['obs-1']));
+    s.store.enter('another-study');
+    expect(s.store.getView().possible.size).toBe(0);
+    s.store.setPossible(new Set(['obs-1']));
+    s.store.leave();
+    expect(s.store.getView().possible.size).toBe(0);
+  });
+
+  it('keeps the set it was handed as it was', async () => {
+    const s = await ready();
+    const handed = new Set(['obs-1']);
+    s.store.setPossible(handed);
+    handed.clear();
+    expect(s.store.getView().possible.has('obs-1')).toBe(true);
+  });
+
   it('names the study by reference only, in the harness', async () => {
     const s = await ready();
     await boxAround(s);
@@ -482,5 +549,9 @@ describe('refine store', () => {
       target: { kind: 'finding', label: 'liver lesion' },
     });
     expect(JSON.stringify(h)).not.toContain(STUDY);
+    // A possible mark is counted, never named by its observation.
+    s.store.setPossible(new Set(['obs-1']));
+    expect(s.store.harnessState()).toMatchObject({ possible: 1, target: { possible: true } });
+    expect(JSON.stringify(s.store.harnessState())).not.toContain('obs-1');
   });
 });

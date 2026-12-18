@@ -8,11 +8,28 @@
  * It sits inside the viewport, where OHIF wraps an inactive viewport in
  * pointer-events: none and acts on any pointer event that reaches the pane, so
  * the bar takes pointer events itself and keeps them (as the 3D cell does).
+ *
+ * RS-29: while the lesion in hand is a possible mark (the kidney detector's
+ * weaker tier, drawn dashed), the bar says so in a dashed pill before its
+ * message, and keys that lesion's current outline dashed. It names no class,
+ * score or model.
  */
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
-import { CURRENT_RGB, PREVIEW_RGB, describePreview, type RefineStore } from './refineStore';
+import {
+  CURRENT_RGB,
+  PREVIEW_RGB,
+  describePreview,
+  isPossible,
+  type RefineStore,
+} from './refineStore';
+
+/** What the bar calls a possible mark (WeiWei, 19 Dec 2026). */
+export const POSSIBLE_WORD = 'possible';
 
 const css = (rgb: [number, number, number]) => `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+/** The current outline's key, dashed as a possible mark's outline is. */
+const dashedKey = (rgb: [number, number, number]) =>
+  `repeating-linear-gradient(90deg, ${css(rgb)} 0 3px, transparent 3px 5px)`;
 
 const keep = (e: React.SyntheticEvent) => e.stopPropagation();
 
@@ -43,6 +60,7 @@ export function RefineBar({
       ? Math.max(0, Math.floor((now() - view.startedAt) / 1000))
       : null;
   const busy = view.phase === 'sending' || view.phase === 'keeping';
+  const possible = isPossible(view, view.target);
   return (
     <div
       className="prs-refine-bar"
@@ -54,6 +72,14 @@ export function RefineBar({
       onDoubleClick={keep}
       onWheel={keep}
     >
+      {possible ? (
+        <span
+          className="prs-refine-tag"
+          data-rs-refine-possible=""
+        >
+          {POSSIBLE_WORD}
+        </span>
+      ) : null}
       <span
         className="prs-refine-text"
         role="status"
@@ -69,7 +95,8 @@ export function RefineBar({
             {`SAM2CT’s outline: ${describePreview(view.preview)}. `}
             <span
               className="prs-refine-key"
-              style={{ background: css(CURRENT_RGB) }}
+              data-dashed={possible ? 'true' : undefined}
+              style={{ background: possible ? dashedKey(CURRENT_RGB) : css(CURRENT_RGB) }}
               aria-hidden="true"
             />
             {view.target?.mask ? 'The current one.' : 'It has no outline yet.'}
