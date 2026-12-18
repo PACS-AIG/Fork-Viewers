@@ -149,6 +149,7 @@ const CSS = `
 .prs-refine-bar[data-level="error"] { border-color: #E06C75; }
 .prs-refine-text { flex: 1 1 auto; min-width: 0; }
 .prs-refine-key { display: inline-block; width: 10px; height: 2px; margin: 0 4px 3px 0; vertical-align: middle; }
+.prs-refine-tag { flex: none; padding: 0 7px; border: 1px dashed #AEB9C6; border-radius: 9px; color: #DCE3EB; font-size: 11px; line-height: 15px; }
 .prs-refine-bar .prs-btn { padding: 1px 8px; font: 12px/16px system-ui, -apple-system, "Segoe UI", sans-serif; }
 .prs-anatomy-resampled { margin: 0 0 6px; font-size: 11px; line-height: 15px; color: #7F8EA0; }
 .prs-anatomy-midline { margin: 0 0 6px; font-size: 11px; line-height: 15px; color: #7F8EA0; }

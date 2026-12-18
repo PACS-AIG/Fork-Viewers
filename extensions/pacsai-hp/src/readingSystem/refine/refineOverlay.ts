@@ -11,13 +11,16 @@
  * never shown shifted, flipped or on another series. The outlines go through
  * the anatomy renderer (nearest voxel, edges only), one layer at a time, so
  * where SAM2CT's outline crosses the current one both stay visible.
+ *
+ * RS-29: a possible mark's outline (the store's isPossible) is dashed, at the
+ * same strength as any other; nothing else about it changes.
  */
 import { applyPoint, gridFit, type ImageGeometry, type Vec3 } from '../anatomy/anatomyGeometry';
 import type { CornerstoneApi } from '../anatomy/anatomyOverlay';
 import { renderLabels, type RenderLayer } from '../anatomy/anatomyRender';
 import type { PreparedTarget } from './refineHit';
 import { maskLayer } from './refineMask';
-import { CURRENT_RGB, MARK_RGB, PREVIEW_RGB, type RefineStore } from './refineStore';
+import { CURRENT_RGB, MARK_RGB, PREVIEW_RGB, isPossible, type RefineStore } from './refineStore';
 import {
   canvasOf,
   imageWorld,
@@ -31,6 +34,114 @@ const LAYER_ATTR = 'data-pacsai-refine-layer';
 export const IDLE_ALPHA = 0.8;
 /** Another lesion's, while one is in hand: faint. */
 export const OTHERS_ALPHA = 0.45;
+/*
+ * RS-29: a possible mark's outline (the kidney detector's weaker tier, below
+ * its operating point; rsCandidates) is dashed, at the same strength as any
+ * other outline: IDLE_ALPHA, OTHERS_ALPHA while another lesion is in hand,
+ * and two pixels wide at full strength in hand (WeiWei, 19 Dec 2026: on
+ * enhancing kidney, which an abdominal window draws almost white, a dimmer
+ * white outline nearly disappears, so the dashes alone say it is weaker).
+ */
+/** A dashed outline's dashes and the gaps between them, canvas pixels along the outline. */
+export const DASH_PX = 6;
+export const GAP_PX = 4;
+/**
+ * The fewest dashes round a dashed outline, however small it is drawn. Odd,
+ * so a small outline's pixels, which lie at the canvas's 45° steps round its
+ * centre, never all fall on dashes (with four, a 3 x 3 ring drew solid).
+ */
+export const MIN_DASHES = 5;
+
+/**
+ * Which pixels of an outline a dashed one keeps, or null when nothing is
+ * drawn. The dashes are laid out by the angle round the outline's centre on
+ * the canvas, a whole number of them round its mean radius, so they run
+ * evenly whichever way the outline turns: a pattern fixed to the canvas would
+ * leave a diagonal edge solid, or bare.
+ */
+export function dashPattern(
+  src: Uint8ClampedArray,
+  W: number,
+  H: number
+): ((x: number, y: number) => boolean) | null {
+  let n = 0;
+  let sx = 0;
+  let sy = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (src[(y * W + x) * 4 + 3] !== 0) {
+        n++;
+        sx += x;
+        sy += y;
+      }
+    }
+  }
+  if (!n) {
+    return null;
+  }
+  const cx = sx / n;
+  const cy = sy / n;
+  let r = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (src[(y * W + x) * 4 + 3] !== 0) {
+        r += Math.hypot(x - cx, y - cy);
+      }
+    }
+  }
+  r /= n;
+  const dashes = Math.max(MIN_DASHES, Math.round((2 * Math.PI * r) / (DASH_PX + GAP_PX)));
+  const on = DASH_PX / (DASH_PX + GAP_PX);
+  return (x, y) => {
+    const t = (Math.atan2(y - cy, x - cx) / (2 * Math.PI) + 0.5) * dashes;
+    return t - Math.floor(t) < on;
+  };
+}
+
+/**
+ * Copies an outline's drawn pixels (`src`, the renderer's) over `out` at this
+ * strength: strong, one pixel right and down too; dashed, only the pixels on
+ * its dashes. How many it drew.
+ */
+export function compositeOutline(
+  out: Uint8ClampedArray,
+  src: Uint8ClampedArray,
+  W: number,
+  H: number,
+  { alpha, strong, dashed }: { alpha: number; strong: boolean; dashed: boolean }
+): number {
+  const onDash = dashed ? dashPattern(src, W, H) : null;
+  if (dashed && !onDash) {
+    return 0;
+  }
+  let n = 0;
+  const a = Math.round(alpha * 255);
+  const put = (q: number, p: number) => {
+    out[q] = src[p];
+    out[q + 1] = src[p + 1];
+    out[q + 2] = src[p + 2];
+    out[q + 3] = a;
+  };
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const p = (y * W + x) * 4;
+      if (src[p + 3] === 0 || (onDash && !onDash(x, y))) {
+        continue;
+      }
+      n++;
+      put(p, p);
+      if (strong) {
+        if (x + 1 < W && src[p + 7] === 0) {
+          put(p + 4, p);
+        }
+        if (y + 1 < H && src[p + W * 4 + 3] === 0) {
+          put(p + W * 4, p);
+        }
+      }
+    }
+  }
+  return n;
+}
 
 export interface RefineOverlay {
   destroy(): void;
@@ -48,6 +159,8 @@ interface Attached {
   key: string;
   /** What the last draw drew, for the harness. */
   outlines: number;
+  /** Of them, possible marks' (dashed). */
+  dashed: number;
   preview: boolean;
   mark: string | null;
   pixels: number;
@@ -60,6 +173,8 @@ interface Piece {
   alpha: number;
   /** Two pixels wide (the lesion in hand, SAM2CT's outline). */
   strong: boolean;
+  /** Dashed (a possible mark's outline, RS-29). */
+  dashed: boolean;
 }
 
 const fixed = (v: ArrayLike<number>, digits: number) =>
@@ -138,47 +253,10 @@ export function createRefineOverlay({
       a.key = 'clear';
     }
     a.outlines = 0;
+    a.dashed = 0;
     a.preview = false;
     a.mark = null;
     a.pixels = 0;
-  }
-
-  /** Copies drawn pixels of `src` over `out` (and, strong, one pixel right and down too). */
-  function composite(
-    out: Uint8ClampedArray,
-    src: Uint8ClampedArray,
-    W: number,
-    H: number,
-    alpha: number,
-    strong: boolean
-  ): number {
-    let n = 0;
-    const a = Math.round(alpha * 255);
-    const put = (q: number, p: number) => {
-      out[q] = src[p];
-      out[q + 1] = src[p + 1];
-      out[q + 2] = src[p + 2];
-      out[q + 3] = a;
-    };
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        const p = (y * W + x) * 4;
-        if (src[p + 3] === 0) {
-          continue;
-        }
-        n++;
-        put(p, p);
-        if (strong) {
-          if (x + 1 < W && src[p + 7] === 0) {
-            put(p + 4, p);
-          }
-          if (y + 1 < H && src[p + W * 4 + 3] === 0) {
-            put(p + W * 4, p);
-          }
-        }
-      }
-    }
-    return n;
   }
 
   function drawMark(a: Attached, vp: RefineViewport): string | null {
@@ -287,6 +365,8 @@ export function createRefineOverlay({
         prepared: p,
         alpha: mine ? 1 : inHand ? OTHERS_ALPHA : IDLE_ALPHA,
         strong: mine,
+        // A possible mark's outline is dashed, at the same strength (RS-29).
+        dashed: isPossible(view, p.target),
       });
     }
     const showPreview = !!(view.preview && previewTarget && view.phase !== 'kept');
@@ -296,6 +376,7 @@ export function createRefineOverlay({
         prepared: previewTarget,
         alpha: 1,
         strong: true,
+        dashed: false,
       });
     }
     if (!a.ctx) {
@@ -330,11 +411,12 @@ export function createRefineOverlay({
         );
         scratch = out.scratch;
         src = out.pixels;
-        pixels += composite(image.data, out.pixels, W, H, piece.alpha, piece.strong);
+        pixels += compositeOutline(image.data, out.pixels, W, H, piece);
       }
       a.ctx.putImageData(image, 0, 0);
     }
     a.outlines = pieces.length - (showPreview ? 1 : 0);
+    a.dashed = pieces.filter(p => p.dashed).length;
     a.preview = showPreview;
     a.pixels = pixels;
     a.mark = drawMark(a, vp);
@@ -381,6 +463,7 @@ export function createRefineOverlay({
       queued: false,
       key: '',
       outlines: 0,
+      dashed: 0,
       preview: false,
       mark: null,
       pixels: 0,
@@ -448,6 +531,7 @@ export function createRefineOverlay({
     harnessState: () => ({
       viewports: [...attached.values()].map(a => ({
         outlines: a.outlines,
+        dashed: a.dashed,
         preview: a.preview,
         mark: a.mark,
         pixels: a.pixels,

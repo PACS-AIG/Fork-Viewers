@@ -48,6 +48,7 @@ import type { RsMode } from './rsContract';
 import { createRsClient, normalizeBase } from './rsClient';
 import { createRsController, type RsController } from './rsController';
 import { measuredLines } from './rsMeasurements';
+import { possibleMarkIds } from './rsCandidates';
 import type { RsEvidenceView } from './rsContract';
 import { freshId, type RsSelection } from './rsEvents';
 import { createRsHost, type RsHost } from './rsHost';
@@ -296,7 +297,8 @@ function selectEntry(c: RsController, entryId: string): void {
  * The refine targets belong to a served study: read once the pane is ready
  * for it, read again when its revisions move (a keep, another reader's
  * change), let go when it is not served. The toolbar's button follows
- * whether there is a lesion to refine.
+ * whether there is a lesion to refine. Which of them are possible marks
+ * follows the evidence view the pane read (RS-29; none while it has none).
  */
 function followForRefine(c: RsController, r: RefineStore): () => void {
   let seen: string | null = null;
@@ -304,6 +306,7 @@ function followForRefine(c: RsController, r: RefineStore): () => void {
     const snap = c.getSnapshot();
     if (snap.phase === 'ready' && enteredStudy) {
       r.enter(enteredStudy);
+      r.setPossible(possibleMarkIds(snap.docs?.evidence));
       const v = snap.docs?.versions;
       const revisions = v ? `${v.published.revision}|${v.latest.revision}` : null;
       if (revisions !== seen) {

@@ -274,6 +274,43 @@ export interface RsClassAlternative {
   score?: number | null;
 }
 
+/**
+ * 1.23 (D-403): where a pinned detector's score for a candidate stands against
+ * the operating point that detector's pin states. It names no class, no
+ * producer and no score.
+ */
+export type RsDetectorSupport = 'at_operating_point' | 'below_operating_point';
+
+/**
+ * 1.4: a localized candidate without a class name (shown, never reported).
+ * It says where it is and what kinds of source found it (`sourceKinds`:
+ * detector, lesion_task, physics, reader). 1.23 (D-403) adds
+ * `detectorSupport`, which speaks for the detector's sources only; a 1.22
+ * document has none (read as null), and rsCandidates reads a value this
+ * viewer does not know as null too.
+ *
+ * Its `observationId` joins it to its refine target and is never shown,
+ * logged or read for meaning (a detector's spells its producer and class).
+ * Its `classAlternatives` are left out of this type on purpose: the viewer
+ * never shows or infers a candidate's class, score or model.
+ */
+export interface RsCandidate {
+  entryId: string;
+  findingId?: string | null;
+  observationId?: string | null;
+  section?: string | null;
+  location?: {
+    organ?: string | null;
+    laterality?: string | null;
+    subLocation?: string | null;
+    overlap?: string[];
+    state?: string | null;
+  } | null;
+  geometry?: string[];
+  sourceKinds?: string[];
+  detectorSupport?: RsDetectorSupport | null;
+}
+
 export interface RsQuestion {
   order?: number;
   group?: string;
@@ -322,6 +359,8 @@ export interface RsEvidenceView extends RsEnvelope {
   findings: RsFindingEvidence[];
   /** 1.22: the numbers the report leaves out; absent in a 1.21 document (read as none). */
   measurements?: RsAvailableMeasurement[];
+  /** 1.4: the study's localized candidates without a class name; absent is none. */
+  candidates?: RsCandidate[];
   study: {
     processingPanel: Array<{
       region: string;

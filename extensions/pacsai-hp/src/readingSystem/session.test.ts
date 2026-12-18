@@ -11,7 +11,16 @@ import {
   imageIdsOfSeries,
   planeOfImage,
 } from './session';
-import { makeEvidence, makeInbox, makeReport, makeSnapshot, makeVersions } from './testDocs';
+import {
+  makeCandidate,
+  makeEvidence,
+  makeInbox,
+  makeReport,
+  makeSnapshot,
+  makeVersions,
+} from './testDocs';
+import { disc, targetJson, targetsDoc } from './refine/refineTestData';
+import type { RsEvidenceView } from './rsContract';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -235,6 +244,77 @@ describe("the study's measured lines through the session (RS-36, contract 1.22's
     expect(harness().anatomy.counts).toMatchObject({ lineJumps: 2 });
     // Nothing of it in the draft: the report's text is as served.
     expect(column.textContent).not.toContain('not in the report');
+  });
+});
+
+describe('possible marks through the session (RS-29, contract 1.23)', () => {
+  type Harness = {
+    refine: { targetsState: string; targets: number; possible: number } | null;
+  };
+  const harness = () =>
+    (
+      window as unknown as { __pacsaiReadingSystem: { getState: () => Harness } }
+    ).__pacsaiReadingSystem.getState();
+
+  async function open(evidence: RsEvidenceView | null) {
+    window.PACSAI_READING_SYSTEM_API = '/rs-api';
+    window.PACSAI_READING_SYSTEM_MODE = 'fixture';
+    const answers: Record<string, unknown> = {
+      report: makeReport(),
+      versions: makeVersions({ opened: true }),
+      inbox: makeInbox(),
+      evidence_view: evidence,
+      snapshots: makeSnapshot(),
+      refine_targets: targetsDoc([
+        targetJson({ observationId: 'obs-kidney', label: 'left kidney, lower' }),
+        targetJson({ observationId: 'obs-liver' }, disc([5, 6], 2.2, [2])),
+      ]),
+    };
+    (window as unknown as { fetch: unknown }).fetch = jest.fn(async (url: string) => {
+      const key = Object.keys(answers).find(k => url.includes(`/${k}`)) ?? '';
+      return answers[key]
+        ? { status: 200, ok: true, json: async () => answers[key] }
+        : { status: 404, ok: false, json: async () => ({ detail: 'not served' }) };
+    });
+    const { dock } = fakeDock();
+    await act(async () => {
+      enterReadingSystem('study-x', dock);
+      await flush();
+    });
+  }
+
+  it('tells the refine tool which lesions are possible marks, from the evidence view the pane read', async () => {
+    await open(
+      makeEvidence({
+        contractVersion: 'pacsai.reading/1.23',
+        candidates: [
+          makeCandidate({ entryId: 'C1', observationId: 'obs-kidney' }),
+          makeCandidate({
+            entryId: 'C2',
+            observationId: 'obs-liver',
+            sourceKinds: ['detector', 'lesion_task'],
+          }),
+        ],
+      })
+    );
+    expect(harness().refine).toMatchObject({ targetsState: 'ready', targets: 2, possible: 1 });
+    // Counts only: no observation id reaches the harness.
+    expect(JSON.stringify(harness())).not.toMatch(/obs-kidney|obs-liver/);
+  });
+
+  it('draws every lesion as today from a 1.22 evidence view, or without one', async () => {
+    const { detectorSupport: _absent, ...before } = makeCandidate({ observationId: 'obs-kidney' });
+    await open(
+      makeEvidence({
+        contractVersion: 'pacsai.reading/1.22',
+        candidates: [before],
+      } as Partial<RsEvidenceView>)
+    );
+    expect(harness().refine).toMatchObject({ targetsState: 'ready', targets: 2, possible: 0 });
+    act(() => leaveReadingSystem());
+    await open(null);
+    expect(currentReadingSystem()?.getSnapshot().docs?.evidence).toBeNull();
+    expect(harness().refine).toMatchObject({ targetsState: 'ready', targets: 2, possible: 0 });
   });
 });
 

@@ -1,5 +1,6 @@
 import { act, fireEvent } from '@testing-library/react';
 import { readSegmentAnswer, type SegmentAnswer } from './refineContract';
+import { POSSIBLE_WORD } from './RefineBar';
 import { createRefineBarHost } from './refineBarHost';
 import { createRefineStore } from './refineStore';
 import {
@@ -25,7 +26,7 @@ const flush = async (n = 5) => {
 const affine = gridAffine();
 const at = (c: number, r: number, k: number) => worldAt(affine, c, r, k);
 
-async function setup() {
+async function setup({ possible = [] as string[] } = {}) {
   let answer: () => Promise<SegmentAnswer> = async () =>
     readSegmentAnswer(200, segmentOk(disc([10, 12], 3, [2, 3])), SHAPE) as SegmentAnswer;
   const keeps: unknown[] = [];
@@ -58,6 +59,7 @@ async function setup() {
     store.enter('study');
   });
   await flush();
+  act(() => store.setPossible(new Set(possible)));
   act(() => store.setArmed(true));
   const mark = async () => {
     await act(async () => {
@@ -79,6 +81,11 @@ async function setup() {
     bar: () => viewport.querySelector('[data-rs-refine-bar]') as HTMLElement | null,
     status: () =>
       viewport.querySelector('[data-rs-refine-bar] [role="status"]')?.textContent ?? null,
+    pill: () => viewport.querySelector('[data-rs-refine-possible]') as HTMLElement | null,
+    currentKey: () =>
+      viewport.querySelectorAll('[data-rs-refine-bar] .prs-refine-key')[1] as
+        | HTMLElement
+        | undefined,
     button: (name: string) =>
       [...viewport.querySelectorAll('button')].find(b => b.textContent === name) as
         | HTMLButtonElement
@@ -177,6 +184,52 @@ describe('refine bar', () => {
     });
     await flush();
     expect(s.bar()?.getAttribute('data-rs-refine-bar')).toBe('preview');
+    act(() => s.host.destroy());
+  });
+  it('says “possible” while a possible mark is in hand, and keys its outline dashed (RS-29)', async () => {
+    let release: (a: SegmentAnswer) => void = () => undefined;
+    const s = await setup({ possible: ['obs-1'] });
+    s.setAnswer(() => new Promise(resolve => (release = resolve)));
+    await s.mark();
+    expect(s.bar()?.getAttribute('data-rs-refine-bar')).toBe('sending');
+    expect(s.pill()?.textContent).toBe(POSSIBLE_WORD);
+    expect(POSSIBLE_WORD).toBe('possible');
+    // The message itself is as it is for any lesion.
+    expect(s.status()).toMatch(/^Refining the liver lesion… \d+ s$/);
+    await act(async () => {
+      release(readSegmentAnswer(200, segmentOk(disc([10, 12], 3, [2, 3])), SHAPE) as SegmentAnswer);
+    });
+    await flush();
+    expect(s.bar()?.getAttribute('data-rs-refine-bar')).toBe('preview');
+    expect(s.pill()?.textContent).toBe('possible');
+    expect(s.status()).toMatch(/^SAM2CT’s outline: \d+ voxels on 2 slices\. The current one\.$/);
+    expect(s.currentKey()?.getAttribute('data-dashed')).toBe('true');
+    // Keep, Discard and Try again as for any lesion.
+    expect(s.button('Keep')?.disabled).toBe(false);
+    expect(s.button('Discard')).toBeDefined();
+    expect(s.button('Try again')).toBeDefined();
+    await act(async () => {
+      fireEvent.click(s.button('Keep') as HTMLButtonElement);
+    });
+    await flush();
+    expect(s.keeps).toEqual(['attempt-1']);
+    expect(s.bar()?.getAttribute('data-rs-refine-bar')).toBe('kept');
+    expect(s.pill()?.textContent).toBe('possible');
+    act(() => s.store.discard());
+    expect(s.bar()).toBeNull();
+    act(() => s.host.destroy());
+  });
+
+  it.each([
+    ['no possible mark', []],
+    ['another lesion’s', ['another-observation']],
+  ])('says nothing more for any other lesion (%s)', async (_name, possible) => {
+    const s = await setup({ possible });
+    await s.mark();
+    expect(s.bar()?.getAttribute('data-rs-refine-bar')).toBe('preview');
+    expect(s.pill()).toBeNull();
+    expect(s.currentKey()?.hasAttribute('data-dashed')).toBe(false);
+    expect(s.bar()?.textContent).not.toContain('possible');
     act(() => s.host.destroy());
   });
 });

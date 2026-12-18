@@ -28,6 +28,14 @@
  *   altering one request in flight, are said;
  * - a keep against a published revision that moved is sent again and kept;
  * - nothing becomes a measurement, and another tool disarms it.
+ *
+ * RS-29 (output contract 1.23, D-403): a possible mark, the kidney detector's
+ * weaker tier, is drawn dashed at the same strength as any outline, and the
+ * bar says "possible" while it is in hand. The fixture's evidence view lists
+ * no candidate (its lesion is in the record only, from a fixture producer
+ * that states no operating point), so that test puts one in the evidence view
+ * the pane reads: the served lesion's own observation, found by the detector
+ * alone, below its operating point. The rest is the served API's own.
  */
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import {
@@ -103,7 +111,8 @@ type Refine = {
   phase?: string;
   targetsState?: string;
   keepPossible?: boolean | null;
-  target?: { label: string; maskRevision: number | null } | null;
+  possible?: number;
+  target?: { label: string; maskRevision: number | null; possible?: boolean } | null;
 };
 const refineState = async (page: Page): Promise<Refine> =>
   ((await paneState(page))?.refine as Refine | null) ?? {};
@@ -410,5 +419,131 @@ test('the refine tool, against the served refine routes: mark a lesion, see SAM2
   expect(await measurements()).toBe(before);
   await page.locator('[data-cy="WindowLevel"]').click();
   await expect.poll(async () => (await refineState(page)).armed).toBe(false);
+  expect(unknown, 'archive requests the test does not serve').toEqual([]);
+});
+
+type RefineOverlayState = {
+  viewports?: Array<{ outlines: number; dashed: number; preview: boolean; pixels: number }>;
+} | null;
+
+/** The refine layer's drawn pixels: how many are white (the current outline), and their alphas. */
+function layerPixels() {
+  const layer = document.querySelector(
+    'canvas[data-pacsai-refine-layer]'
+  ) as HTMLCanvasElement | null;
+  if (!layer || !layer.width || !layer.height) {
+    return null;
+  }
+  const { data } = layer.getContext('2d')!.getImageData(0, 0, layer.width, layer.height);
+  const alphas = new Set<number>();
+  let white = 0;
+  for (let p = 0; p < data.length; p += 4) {
+    if (data[p + 3] > 0 && data[p] === 255 && data[p + 1] === 255 && data[p + 2] === 255) {
+      white++;
+      alphas.add(data[p + 3]);
+    }
+  }
+  return { white, alphas: [...alphas] };
+}
+
+test('a possible mark: its outline dashed at the same strength, and “possible” in the bar while it is in hand', async ({
+  page,
+  context,
+  request,
+}) => {
+  const unknown: string[] = [];
+  await serveArchiveAndAnatomy(context, unknown);
+  await context.addInitScript(() => {
+    try {
+      window.localStorage.setItem('pacsai.anatomy3dViewport', 'off');
+    } catch (_) {
+      /* no storage */
+    }
+  });
+  const served = await doc<{ targets: Array<{ observationId: string; label: string }> }>(
+    request,
+    FIXTURE,
+    'refine_targets'
+  );
+  expect(served.targets).toHaveLength(1);
+  const lesion = served.targets[0];
+
+  // The evidence view the pane reads, with the lesion as a possible mark once `possible` is on
+  // (any candidate it lists for the lesion replaced).
+  let possible = false;
+  let reads = 0;
+  await context.route(
+    url => /^\/rs-api\/studies\/[^/]+\/evidence_view$/.test(url.pathname),
+    async route => {
+      const answer = await route.fetch();
+      const ev = (await answer.json()) as { candidates?: Array<{ observationId?: unknown }> };
+      if (possible) {
+        reads++;
+        ev.candidates = [
+          ...(ev.candidates ?? []).filter(c => c.observationId !== lesion.observationId),
+          {
+            entryId: 'e2e-possible-mark',
+            observationId: lesion.observationId,
+            section: null,
+            location: null,
+            geometry: [],
+            sourceKinds: ['detector'],
+            classAlternatives: [],
+            detectorSupport: 'below_operating_point',
+          } as { observationId: string },
+        ];
+      }
+      return route.fulfill({ response: answer, json: ev });
+    }
+  );
+  const overlay = async () => (await paneState(page))?.refineOverlay as RefineOverlayState;
+  const armedOn = async () => {
+    await openStudy(page, FIXTURE);
+    await expect.poll(async () => (await refineState(page)).targetsState).toBe('ready');
+    await onSlice(page, K);
+    await page.locator('[data-cy="PacsaiRefine"]').click();
+    await expect.poll(async () => (await refineState(page)).armed).toBe(true);
+    await expect
+      .poll(async () => (await overlay())?.viewports?.some(v => v.outlines === 1))
+      .toBe(true);
+  };
+
+  // As served: the lesion's outline is solid, at the strength of any outline while none is in hand.
+  await armedOn();
+  expect((await refineState(page)).possible).toBe(0);
+  expect((await overlay())?.viewports?.find(v => v.outlines === 1)?.dashed).toBe(0);
+  const solid = await page.evaluate(layerPixels);
+  expect(solid?.white).toBeGreaterThan(20);
+  expect(solid?.alphas).toEqual([204]);
+
+  // A possible mark: the same outline dashed, at the same strength.
+  possible = true;
+  await armedOn();
+  expect(reads).toBeGreaterThan(0);
+  expect((await refineState(page)).possible).toBe(1);
+  await expect
+    .poll(async () => (await overlay())?.viewports?.find(v => v.outlines === 1)?.dashed)
+    .toBe(1);
+  const dashed = await page.evaluate(layerPixels);
+  expect(dashed?.alphas).toEqual([204]);
+  expect(dashed!.white).toBeGreaterThan(solid!.white * 0.4);
+  expect(dashed!.white).toBeLessThan(solid!.white * 0.8);
+
+  // In hand: the bar says “possible”; its message, Keep, Discard and Try again as for any lesion.
+  await box(page, [6, 18], [25, 37]);
+  await expect.poll(() => phase(page)).toBe('preview');
+  const bar = page.locator('[data-rs-refine-bar]');
+  await expect(bar.locator('[data-rs-refine-possible]')).toHaveText('possible');
+  await expect(status(page)).toHaveText(
+    `SAM2CT’s outline: ${SAM2CT_VOXELS} voxels on 5 slices. The current one.`
+  );
+  expect((await refineState(page)).target).toMatchObject({ label: lesion.label, possible: true });
+  await expect(bar.getByRole('button', { name: 'Keep' })).toBeEnabled();
+  await expect(bar.getByRole('button', { name: 'Try again' })).toBeEnabled();
+  await bar.getByRole('button', { name: 'Discard' }).click();
+  await expect.poll(() => phase(page)).toBe('idle');
+  await expect(page.locator('[data-rs-refine-bar]')).toHaveCount(0);
+  // The support itself is never put into words on the page.
+  expect(await page.locator('body').innerText()).not.toMatch(/operating.point/i);
   expect(unknown, 'archive requests the test does not serve').toEqual([]);
 });
