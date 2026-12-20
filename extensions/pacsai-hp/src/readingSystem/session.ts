@@ -11,6 +11,11 @@
  *     viewer never shows a fixture document unless told to.
  *   - `window.PACSAI_READING_SYSTEM_POLL_MS`: how often the study's versions
  *     are read again (default 2500 ms, at least 500).
+ *   - `window.PACSAI_READING_SYSTEM_REVIEW`: `1|true|on|yes` shows the draft's
+ *     review surfaces (Draft, Inbox, Changes, the draft's status lines, the
+ *     Copilot and its K key); anything else, unset included, leaves the pane
+ *     the analysis' own (CT analysis, Anatomy, Radiomics, PathGrade). WeiWei,
+ *     20 Dec 2026: "can we remove them for now". The end-to-end harness sets it.
  *
  * The pane lives in the reading dock's report column (WeiWei, 20 Nov 2026:
  * "Inside report column"), so it needs the dock (READING_DOCK); without a
@@ -62,6 +67,7 @@ declare global {
     PACSAI_READING_SYSTEM_API?: unknown;
     PACSAI_READING_SYSTEM_MODE?: unknown;
     PACSAI_READING_SYSTEM_POLL_MS?: unknown;
+    PACSAI_READING_SYSTEM_REVIEW?: unknown;
   }
 }
 
@@ -74,6 +80,8 @@ export interface ReadingSystemConfig {
   base: string;
   mode: RsMode;
   pollMs: number;
+  /** The draft's review surfaces in the pane (PACSAI_READING_SYSTEM_REVIEW). */
+  review: boolean;
 }
 
 /** The pane's switches, or null when the reading system is not configured. */
@@ -89,10 +97,15 @@ export function readingSystemConfig(win: Window = window): ReadingSystemConfig |
       ? 'fixture'
       : 'clinical';
   const poll = Number(win.PACSAI_READING_SYSTEM_POLL_MS);
+  const review = String(win.PACSAI_READING_SYSTEM_REVIEW ?? '')
+    .trim()
+    .toLowerCase();
   return {
     base,
     mode,
     pollMs: Number.isFinite(poll) && poll > 0 ? Math.max(MIN_POLL_MS, poll) : DEFAULT_POLL_MS,
+    // Read as the dock reads READING_DOCK.
+    review: ['1', 'true', 'on', 'yes'].includes(review),
   };
 }
 
@@ -603,6 +616,7 @@ export function enterReadingSystem(
       anatomy,
       anatomy3dCell,
       setInset: px => dock.setReadingSystemInset(px),
+      review: cfg.review,
     });
     offDock = dock.subscribe(() => {
       if (dock.isGone()) {

@@ -27,6 +27,15 @@
  *     never part of the report.
  * The Copilot is a card over the tabs (Escape or its Close button closes it).
  *
+ * The draft's review surfaces (Draft, Inbox, Changes, the draft's status lines
+ * and the Copilot with its key) show only with `review` on (the
+ * PACSAI_READING_SYSTEM_REVIEW switch, session.ts). Off, the default, the pane
+ * is the analysis' own: its bar is CT analysis and Anatomy, its tabs Anatomy,
+ * Radiomics and PathGrade, and with none of them the title opens nothing.
+ * WeiWei, 20 Dec 2026: "the Draft / Inbox / Changes looks confusing, also the
+ * Copilot button there, confusing, can we remove them for now"; a reader's
+ * one Copilot is the report editor's tray (Rev 11 M12).
+ *
  * Rendered with its own React root, outside OHIF's tree, like the dock it sits
  * in: the viewer's route changes and its study-not-found page leave it alone.
  */
@@ -58,6 +67,8 @@ const CSS = `
 .prs-bar button { font: inherit; }
 .prs-title { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border: 0; border-radius: 4px; background: transparent; color: #E8EEF5; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .prs-title:hover, .prs-title:focus-visible { background: #15202D; outline: none; }
+span.prs-title { cursor: default; }
+span.prs-title:hover { background: transparent; }
 .prs-meta { color: #9AA8B8; white-space: nowrap; }
 .prs-count { white-space: nowrap; color: #9AA8B8; }
 .prs-count[data-live="true"] { color: #F5C36B; font-weight: 600; }
@@ -266,6 +277,28 @@ const noSubscribe = () => () => {};
 /** The Anatomy tab is there once the study's anatomy is read (or its read refused, to say why). */
 export const anatomyTabShown = (phase: AnatomySnapshot['phase']): boolean =>
   phase === 'ready' || phase === 'refused' || phase === 'failed';
+
+/**
+ * The open pane's tabs, in order (pure; the pane and its host both read it, so the pane is never
+ * given room for a body it does not show): Anatomy once the study's anatomy is read (or refused,
+ * to say why), Radiomics while a structure has computed research features, Draft, Inbox and
+ * Changes with the review surfaces on, PathGrade while a finding has a held strip.
+ */
+export function paneTabs(
+  review: boolean,
+  snap: Pick<RsSnapshot, 'docs'>,
+  anat: AnatomySnapshot | null
+): Array<{ id: RsTab; label: string }> {
+  const withAnatomy = anat !== null && anatomyTabShown(anat.phase);
+  const withRadiomics = anat !== null && anat.phase === 'ready' && computedRadiomicsCount(anat) > 0;
+  const withPathgrade = heldStrips(snap.docs?.evidence).length > 0;
+  return [
+    ...(withAnatomy ? [ANATOMY_TAB] : []),
+    ...(withRadiomics ? [RADIOMICS_TAB] : []),
+    ...(review ? TABS : []),
+    ...(withPathgrade ? [PATHGRADE_TAB] : []),
+  ];
+}
 
 function Change({ line }: { line: ChangeLine }) {
   return (
@@ -657,12 +690,15 @@ export function RsPane({
   doc,
   anatomy = null,
   cell = null,
+  review,
 }: {
   controller: RsController;
   doc?: Document;
   anatomy?: AnatomyStore | null;
   /** The 3D anatomy cell in the viewer's grid (the Anatomy tab's 3D button works it when it is on). */
   cell?: Anatomy3dCell | null;
+  /** The draft's review surfaces: Draft, Inbox, Changes, the draft's status lines, the Copilot. */
+  review: boolean;
 }) {
   useInjectedStyle(doc ?? (typeof document !== 'undefined' ? document : undefined));
   const snap = useSyncExternalStore(
@@ -675,7 +711,6 @@ export function RsPane({
     anatomy ? anatomy.getSnapshot : noAnatomy,
     anatomy ? anatomy.getSnapshot : noAnatomy
   );
-  const withAnatomy = Boolean(anatomy) && anatomyTabShown(anat.phase);
   const anatomyReady = Boolean(anatomy) && anat.phase === 'ready';
   const paneReady = snap.phase === 'ready';
   useEffect(() => {
@@ -691,18 +726,14 @@ export function RsPane({
   // Radiomics only while a structure has computed research features (WeiWei, 27 Nov 2026).
   const radiomicsCount = anatomyReady ? computedRadiomicsCount(anat) : 0;
   const withRadiomics = radiomicsCount > 0;
-  const tabs = [
-    ...(withAnatomy ? [ANATOMY_TAB] : []),
-    ...(withRadiomics ? [RADIOMICS_TAB] : []),
-    ...TABS,
-    ...(withPathgrade ? [PATHGRADE_TAB] : []),
-  ];
-  const tab: RsTab =
-    (snap.tab === 'anatomy' && !withAnatomy) ||
-    (snap.tab === 'radiomics' && !withRadiomics) ||
-    (snap.tab === 'pathgrade' && !withPathgrade)
+  const tabs = paneTabs(review, snap, anatomy ? anat : null);
+  // A tab the pane does not offer (any longer) gives way: to the Draft with the review surfaces
+  // on, else to the first tab there is. With no tab at all the pane has nothing to open.
+  const tab: RsTab | null = tabs.some(t => t.id === snap.tab)
+    ? snap.tab
+    : review
       ? 'draft'
-      : snap.tab;
+      : (tabs[0]?.id ?? null);
   // Each tab keeps its own place in the panel: back where the reader left it, at its top the
   // first time. One tab never opens at another's scroll, which hid the Radiomics tab's research
   // banner on dev (27 Nov 2026). A layout effect, so a tab's own effects (the Anatomy tab
@@ -712,7 +743,7 @@ export function RsPane({
   const placed = useRef<RsTab | null>(null);
   useLayoutEffect(() => {
     const panel = panelRef.current;
-    if (!panel || placed.current === tab) {
+    if (!panel || tab === null || placed.current === tab) {
       return;
     }
     placed.current = tab;
@@ -731,7 +762,11 @@ export function RsPane({
       ? 'Loading…'
       : snap.phase === 'refused' || snap.phase === 'failed'
         ? (snap.reason ?? 'Unavailable')
-        : (lines[0]?.text ?? '');
+        : review
+          ? (lines[0]?.text ?? '')
+          : '';
+  // With the review surfaces off, the title is a fold only while the pane has a tab to show.
+  const folds = review || Boolean(ready && tab !== null);
 
   return (
     <div
@@ -743,18 +778,27 @@ export function RsPane({
         className="prs-bar"
         data-rs-bar=""
       >
-        <button
-          type="button"
-          className="prs-title"
-          aria-expanded={!snap.collapsed}
-          data-rs-collapse=""
-          onClick={() => controller.setCollapsed(!snap.collapsed)}
-          title={snap.collapsed ? 'Show the CT analysis' : 'Fold the CT analysis to this line'}
-        >
-          <span aria-hidden="true">{snap.collapsed ? '▸' : '▾'}</span>
-          CT analysis
-        </button>
-        {ready ? (
+        {folds ? (
+          <button
+            type="button"
+            className="prs-title"
+            aria-expanded={!snap.collapsed}
+            data-rs-collapse=""
+            onClick={() => controller.setCollapsed(!snap.collapsed)}
+            title={snap.collapsed ? 'Show the CT analysis' : 'Fold the CT analysis to this line'}
+          >
+            <span aria-hidden="true">{snap.collapsed ? '▸' : '▾'}</span>
+            CT analysis
+          </button>
+        ) : (
+          <span
+            className="prs-title"
+            data-rs-title=""
+          >
+            CT analysis
+          </span>
+        )}
+        {ready && review ? (
           <>
             <span
               className="prs-meta"
@@ -799,7 +843,7 @@ export function RsPane({
             Anatomy
           </button>
         ) : null}
-        {ready ? (
+        {ready && review ? (
           <button
             type="button"
             className="prs-btn"
@@ -812,9 +856,9 @@ export function RsPane({
           </button>
         ) : null}
       </div>
-      {ready && !snap.collapsed ? (
+      {ready && !snap.collapsed && tab !== null ? (
         <div className="prs-body">
-          {lines.length ? (
+          {review && lines.length ? (
             <div
               className="prs-chrome"
               role="status"
@@ -893,7 +937,7 @@ export function RsPane({
                 controller={controller}
               />
             )}
-            {snap.copilotOpen ? (
+            {review && snap.copilotOpen ? (
               <Copilot
                 snap={snap}
                 controller={controller}

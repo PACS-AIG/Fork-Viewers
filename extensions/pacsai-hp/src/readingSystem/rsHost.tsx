@@ -10,17 +10,19 @@
  *     column's height, leaving the island at least ISLAND_MIN_PX.
  *   - A study the reading system does not serve gives the pane no height at
  *     all, so the island has the whole column as before.
- *   - K, anywhere outside a text field and outside the report editor, opens or
+ *   - With the review surfaces on (session.ts's PACSAI_READING_SYSTEM_REVIEW),
+ *     K, anywhere outside a text field and outside the report editor, opens or
  *     closes the Copilot on the selected sentence; Escape closes it. Both are
  *     taken on the window first (capture), as the dock takes F4, so the
- *     viewer's own hotkeys never see them twice.
+ *     viewer's own hotkeys never see them twice. Off, the default, the pane
+ *     takes no key, and it is its bar alone until it has a tab to show.
  */
 import React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { Anatomy3dCell } from './anatomy/anatomy3dCell';
 import type { AnatomyStore } from './anatomy/anatomyStore';
 import type { RsController, RsSnapshot } from './rsController';
-import { RsPane } from './RsPane';
+import { paneTabs, RsPane } from './RsPane';
 
 export const BAR_PX = 36;
 export const PANE_SHARE = 0.45;
@@ -29,15 +31,19 @@ export const ISLAND_MIN_PX = 200;
 /** The Copilot's one key (no modifier), as `KeyboardEvent.key` gives it either case. */
 export const COPILOT_KEYS = ['k', 'K'];
 
-/** The pane's height for this state in a column this tall (pure). */
+/**
+ * The pane's height for this state in a column this tall (pure). `opens`: the open pane has a tab
+ * to show (always so with the review surfaces on); without one the pane is its bar.
+ */
 export function paneHeightPx(
   snap: Pick<RsSnapshot, 'phase' | 'collapsed'>,
-  columnPx: number
+  columnPx: number,
+  opens = true
 ): number {
   if (snap.phase === 'idle' || snap.phase === 'not_served') {
     return 0;
   }
-  if (snap.collapsed || snap.phase !== 'ready') {
+  if (snap.collapsed || snap.phase !== 'ready' || !opens) {
     return BAR_PX;
   }
   const want = Math.round(columnPx * PANE_SHARE);
@@ -88,6 +94,7 @@ export function createRsHost({
   anatomy = null,
   anatomy3dCell = null,
   setInset,
+  review,
 }: {
   win: Window;
   column: HTMLElement;
@@ -98,6 +105,8 @@ export function createRsHost({
   anatomy3dCell?: Anatomy3dCell | null;
   /** The dock's: the island and its cover start this far below the column's top. */
   setInset: (px: number) => void;
+  /** The draft's review surfaces (Draft, Inbox, Changes, the Copilot and its key): session.ts's switch. */
+  review: boolean;
 }): RsHost {
   const doc = win.document;
   const pane = doc.createElement('div');
@@ -122,12 +131,25 @@ export function createRsHost({
       doc={doc}
       anatomy={anatomy}
       cell={anatomy3dCell}
+      review={review}
     />
   );
 
+  // Whether the open pane has a tab to show: the pane's own list (with the review surfaces on,
+  // always). Off, the Anatomy tab comes with the anatomy's read, so the anatomy store is followed
+  // too, but only for a change in what the pane can open (the store moves with every hover).
+  const opens = () =>
+    review ||
+    paneTabs(false, controller.getSnapshot(), anatomy ? anatomy.getSnapshot() : null).length > 0;
   let lastPx = -1;
+  let lastOpens: boolean | null = null;
   const layout = () => {
-    const px = paneHeightPx(controller.getSnapshot(), column.getBoundingClientRect().height);
+    lastOpens = opens();
+    const px = paneHeightPx(
+      controller.getSnapshot(),
+      column.getBoundingClientRect().height,
+      lastOpens
+    );
     if (px !== lastPx) {
       lastPx = px;
       pane.style.height = `${px}px`;
@@ -136,6 +158,14 @@ export function createRsHost({
     }
   };
   const offState = controller.subscribe(layout);
+  const offAnatomy =
+    !review && anatomy
+      ? anatomy.subscribe(() => {
+          if (opens() !== lastOpens) {
+            layout();
+          }
+        })
+      : () => {};
   layout();
   let observer: ResizeObserver | null = null;
   const RO = (win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
@@ -172,7 +202,9 @@ export function createRsHost({
     e.stopPropagation();
     controller.toggleCopilot();
   };
-  win.addEventListener('keydown', onKeyDown, true);
+  if (review) {
+    win.addEventListener('keydown', onKeyDown, true);
+  }
 
   return {
     column,
@@ -180,6 +212,7 @@ export function createRsHost({
     layout,
     destroy() {
       offState();
+      offAnatomy();
       observer?.disconnect();
       win.removeEventListener('resize', layout);
       win.removeEventListener('keydown', onKeyDown, true);

@@ -107,7 +107,11 @@ async function store(
   return { s, navigations };
 }
 
-function mount(controller: RsController, anatomy: ReturnType<typeof createAnatomyStore> | null) {
+function mount(
+  controller: RsController,
+  anatomy: ReturnType<typeof createAnatomyStore> | null,
+  review = true
+) {
   const column = document.createElement('section');
   document.body.append(column);
   column.getBoundingClientRect = () =>
@@ -124,7 +128,7 @@ function mount(controller: RsController, anatomy: ReturnType<typeof createAnatom
     }) as DOMRect;
   let host: ReturnType<typeof createRsHost> | null = null;
   act(() => {
-    host = createRsHost({ win: window, column, controller, anatomy, setInset: () => {} });
+    host = createRsHost({ win: window, column, controller, anatomy, setInset: () => {}, review });
   });
   return { column, destroy: () => act(() => host?.destroy()) };
 }
@@ -992,5 +996,75 @@ describe("the pane's Radiomics tab (RS-36)", () => {
     open('draft');
     expect(top).toBe(0);
     destroy();
+  });
+});
+
+describe("the pane without the draft's review surfaces, the study's anatomy read (WeiWei, 20 Dec 2026)", () => {
+  it('is its bar until the anatomy is read, then opens on Anatomy: its own tabs, the Anatomy button, nothing of the draft', async () => {
+    const controller = fakeController();
+    const { s } = await store();
+    const { column, destroy } = mount(controller, s, false);
+    const pane = column.querySelector('[data-pacsai-rs-pane]') as HTMLElement;
+    expect(tabs(column)).toEqual([]);
+    expect(column.querySelector('[data-rs-collapse]')).toBeNull();
+    expect(pane.style.height).toBe('36px');
+    await act(async () => {
+      s.enter(STUDY);
+      await flush();
+    });
+    expect(tabs(column)).toEqual(['Anatomy (4)']);
+    expect(column.querySelector('[data-rs-panel]')?.getAttribute('data-rs-panel')).toBe('anatomy');
+    expect(pane.style.height).toBe('450px');
+    expect(column.querySelector('[data-rs-collapse]')).not.toBeNull();
+    expect(
+      Array.from(column.querySelectorAll('[data-rs-bar] .prs-btn')).map(b => b.textContent)
+    ).toEqual(['Anatomy']);
+    for (const part of [
+      '[data-rs-published]',
+      '[data-rs-inbox-count]',
+      '[data-rs-change-count]',
+      '[data-rs-copilot-toggle]',
+      '[data-rs-chrome]',
+      '[data-rs-draft]',
+    ]) {
+      expect([part, column.querySelector(part) === null]).toEqual([part, true]);
+    }
+    destroy();
+  });
+
+  it('stays its bar for a study without anatomy; a refused read gives it the Anatomy tab to say why, with no tab offered', async () => {
+    const none = await store(async () => Promise.reject(new RsHttpError(404, 'anatomy')));
+    const a = mount(fakeController(), none.s, false);
+    await act(async () => {
+      none.s.enter(STUDY);
+      await flush();
+    });
+    expect(tabs(a.column)).toEqual([]);
+    expect((a.column.querySelector('[data-pacsai-rs-pane]') as HTMLElement).style.height).toBe(
+      '36px'
+    );
+    expect(a.column.querySelector('[data-rs-collapse]')).toBeNull();
+    a.destroy();
+
+    // No tab is offered for a refused read, so only the host's own watch of the anatomy sizes the
+    // pane for the tab that now says why.
+    const refused = await store(async () =>
+      Promise.reject(new RsRefused('This viewer reads pacsai.reading/1.x.'))
+    );
+    const controller = fakeController();
+    const b = mount(controller, refused.s, false);
+    await act(async () => {
+      refused.s.enter(STUDY);
+      await flush();
+    });
+    expect(controller.offerTab).not.toHaveBeenCalled();
+    expect(tabs(b.column)).toEqual(['Anatomy']);
+    expect((b.column.querySelector('[data-pacsai-rs-pane]') as HTMLElement).style.height).toBe(
+      '450px'
+    );
+    expect(b.column.querySelector('[data-rs-anatomy-error]')?.textContent).toBe(
+      'This viewer reads pacsai.reading/1.x.'
+    );
+    b.destroy();
   });
 });

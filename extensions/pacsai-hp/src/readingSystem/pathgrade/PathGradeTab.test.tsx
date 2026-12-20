@@ -84,7 +84,7 @@ function mount(controller: RsController) {
     }) as DOMRect;
   let host: ReturnType<typeof createRsHost> | null = null;
   act(() => {
-    host = createRsHost({ win: window, column, controller, setInset: () => {} });
+    host = createRsHost({ win: window, column, controller, setInset: () => {}, review: true });
   });
   return { column, destroy: () => act(() => host?.destroy()) };
 }
