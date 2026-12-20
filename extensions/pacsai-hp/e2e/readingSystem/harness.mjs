@@ -133,6 +133,10 @@ function appConfig(origin) {
     `window.PACSAI_READING_SYSTEM_API = '/rs-api';`,
     `window.PACSAI_READING_SYSTEM_MODE = 'fixture';`,
     `window.PACSAI_READING_SYSTEM_POLL_MS = ${JSON.stringify(POLL_MS)};`,
+    // The draft's review surfaces (Draft, Inbox, Changes, the Copilot): off on a deployment that
+    // does not turn them on (WeiWei, 20 Dec 2026), on here for the gate's tests of them.
+    // rsReviewOff.e2e.ts takes this line out to see the default.
+    `window.PACSAI_READING_SYSTEM_REVIEW = 'on';`,
     '',
   ].join('\n');
 }

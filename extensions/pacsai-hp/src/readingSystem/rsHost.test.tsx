@@ -1,4 +1,5 @@
 import { act, fireEvent } from '@testing-library/react';
+import type { RsFindingEvidence } from './rsContract';
 import type { RsController, RsSnapshot } from './rsController';
 import {
   BAR_PX,
@@ -135,7 +136,7 @@ describe('the pane in the report column (RS-36)', () => {
     const setInset = jest.fn();
     let host: ReturnType<typeof createRsHost>;
     act(() => {
-      host = createRsHost({ win: window, column: col, controller, setInset });
+      host = createRsHost({ win: window, column: col, controller, setInset, review: true });
     });
     expect(col.firstElementChild).toBe(host!.element);
     expect(host!.element.getAttribute('aria-label')).toBe('CT analysis');
@@ -158,7 +159,7 @@ describe('the pane in the report column (RS-36)', () => {
     const setInset = jest.fn();
     let host: ReturnType<typeof createRsHost>;
     act(() => {
-      host = createRsHost({ win: window, column: col, controller, setInset });
+      host = createRsHost({ win: window, column: col, controller, setInset, review: true });
     });
     expect(setInset).toHaveBeenLastCalledWith(0);
     expect(host!.element.style.display).toBe('none');
@@ -170,7 +171,13 @@ describe('the pane in the report column (RS-36)', () => {
     const { controller } = fakeController();
     let host: ReturnType<typeof createRsHost>;
     act(() => {
-      host = createRsHost({ win: window, column: col, controller, setInset: () => {} });
+      host = createRsHost({
+        win: window,
+        column: col,
+        controller,
+        setInset: () => {},
+        review: true,
+      });
     });
     act(() => {
       fireEvent.keyDown(document.body, { key: 'k' });
@@ -225,7 +232,13 @@ describe('the pane in the report column (RS-36)', () => {
     });
     let host: ReturnType<typeof createRsHost>;
     act(() => {
-      host = createRsHost({ win: window, column: col, controller, setInset: () => {} });
+      host = createRsHost({
+        win: window,
+        column: col,
+        controller,
+        setInset: () => {},
+        review: true,
+      });
     });
     const sentence = col.querySelector('[data-rs-passage="p-liver"]') as HTMLElement;
     act(() => {
@@ -253,6 +266,187 @@ describe('the pane in the report column (RS-36)', () => {
     });
     expect(controller.accept).toHaveBeenCalledWith('inbox-1');
     expect(controller.reject).toHaveBeenCalledWith('inbox-1');
+    act(() => host!.destroy());
+  });
+});
+
+const HELD: RsFindingEvidence['referenceCaseStrip'] = {
+  state: 'held',
+  reason: 'qualified_characterizer',
+  display: 'Reference cases: 4 public cases of this class',
+};
+
+/** Documents with every review part to show: a draft status line (its Impression incomplete) and an inbox entry. */
+function reviewDocs(): NonNullable<RsSnapshot['docs']> {
+  const report = makeReport();
+  report.chrome = {
+    ...report.chrome,
+    impression: { ...report.chrome.impression, complete: false },
+  };
+  const inbox = makeInbox({
+    entries: [
+      {
+        id: 'inbox-1',
+        kind: 'update',
+        entryIds: ['F1'],
+        updates: ['u-1'],
+        claims: [],
+        summary: 'diameter 12 -> 14 mm',
+        preview: [
+          {
+            passageId: 'p-liver',
+            section: 'liver_and_biliary',
+            before: 'old line',
+            after: 'changed line',
+          },
+        ],
+        acceptable: true,
+      },
+    ],
+  });
+  return { report, versions: makeVersions(), inbox, evidence: makeEvidence() };
+}
+
+/** The bar's and the body's parts that belong to the draft's review surfaces. */
+const REVIEW_PARTS = [
+  '[data-rs-published]',
+  '[data-rs-inbox-count]',
+  '[data-rs-change-count]',
+  '[data-rs-copilot-toggle]',
+  '[data-rs-chrome]',
+  '[data-rs-draft]',
+  '[data-rs-tab="draft"]',
+  '[data-rs-tab="inbox"]',
+  '[data-rs-tab="changes"]',
+  '[data-rs-copilot]',
+];
+
+describe("the pane without the draft's review surfaces (PACSAI_READING_SYSTEM_REVIEW unset; WeiWei, 20 Dec 2026)", () => {
+  it('sizes a pane that has nothing to open as its bar', () => {
+    expect(paneHeightPx({ phase: 'ready', collapsed: false }, 1000, false)).toBe(BAR_PX);
+    expect(paneHeightPx({ phase: 'ready', collapsed: false }, 1000, true)).toBe(450);
+    expect(paneHeightPx({ phase: 'loading', collapsed: false }, 1000, false)).toBe(BAR_PX);
+    expect(paneHeightPx({ phase: 'not_served', collapsed: false }, 1000, false)).toBe(0);
+  });
+
+  it('shows these documents, switched on, with the draft revision, its counts, its status line and the Copilot', () => {
+    // The control for the tests below: the same documents have every review part to hide.
+    const { col } = column();
+    const { controller } = fakeController({ docs: reviewDocs() });
+    let host: ReturnType<typeof createRsHost>;
+    act(() => {
+      host = createRsHost({
+        win: window,
+        column: col,
+        controller,
+        setInset: () => {},
+        review: true,
+      });
+    });
+    for (const part of REVIEW_PARTS.filter(p => p !== '[data-rs-copilot]')) {
+      expect([part, col.querySelector(part) !== null]).toEqual([part, true]);
+    }
+    expect(col.querySelector('.prs-spacer')?.textContent).toBe('Impression incomplete');
+    act(() => host!.destroy());
+  });
+
+  it('keeps the bar to "CT analysis": no draft revision, counts, status line or Copilot; the title opens nothing', () => {
+    const { col } = column();
+    const { controller, set } = fakeController({ docs: reviewDocs() });
+    const setInset = jest.fn();
+    let host: ReturnType<typeof createRsHost>;
+    act(() => {
+      host = createRsHost({ win: window, column: col, controller, setInset, review: false });
+    });
+    for (const part of [...REVIEW_PARTS, '[role="tab"]', '.prs-body', '[data-rs-collapse]']) {
+      expect([part, col.querySelector(part) === null]).toEqual([part, true]);
+    }
+    const title = col.querySelector('[data-rs-title]') as HTMLElement;
+    expect(title.tagName).toBe('SPAN');
+    expect(col.querySelector('[data-rs-bar]')?.textContent).toBe('CT analysis');
+    // The pane is its bar, the island has the rest.
+    expect(host!.element.style.height).toBe(`${BAR_PX}px`);
+    expect(setInset).toHaveBeenLastCalledWith(BAR_PX);
+    act(() => {
+      fireEvent.click(title);
+    });
+    expect(controller.setCollapsed).not.toHaveBeenCalled();
+    // Loading, or not to be had, the bar still says so.
+    act(() => set({ phase: 'loading' }));
+    expect(col.querySelector('.prs-spacer')?.textContent).toBe('Loading…');
+    act(() => set({ phase: 'refused', reason: 'Not served for this study.' }));
+    expect(col.querySelector('.prs-spacer')?.textContent).toBe('Not served for this study.');
+    expect(col.querySelector('[data-rs-collapse]')).toBeNull();
+    act(() => host!.destroy());
+  });
+
+  it('takes no key: K opens nothing and Escape passes on', () => {
+    const { col } = column();
+    const { controller, set } = fakeController();
+    let host: ReturnType<typeof createRsHost>;
+    act(() => {
+      host = createRsHost({
+        win: window,
+        column: col,
+        controller,
+        setInset: () => {},
+        review: false,
+      });
+    });
+    let passed = false;
+    act(() => {
+      passed = fireEvent.keyDown(document.body, { key: 'k' });
+    });
+    expect(passed).toBe(true);
+    expect(controller.toggleCopilot).not.toHaveBeenCalled();
+    act(() => set({ copilotOpen: true }));
+    act(() => {
+      passed = fireEvent.keyDown(document.body, { key: 'Escape' });
+    });
+    expect(passed).toBe(true);
+    expect(controller.closeCopilot).not.toHaveBeenCalled();
+    act(() => host!.destroy());
+  });
+
+  it('opens onto PathGrade, its one tab, while a finding has a held strip; never the Copilot; its bar again when the strip goes', () => {
+    const evidence = makeEvidence();
+    evidence.findings = [{ ...evidence.findings[0], referenceCaseStrip: HELD }];
+    const { col } = column();
+    const { controller, set } = fakeController({ docs: { ...reviewDocs(), evidence } });
+    let host: ReturnType<typeof createRsHost>;
+    act(() => {
+      host = createRsHost({
+        win: window,
+        column: col,
+        controller,
+        setInset: () => {},
+        review: false,
+      });
+    });
+    expect(Array.from(col.querySelectorAll('[role="tab"]')).map(t => t.textContent)).toEqual([
+      'PathGrade (1)',
+    ]);
+    expect(col.querySelector('[data-rs-panel]')?.getAttribute('data-rs-panel')).toBe('pathgrade');
+    expect(host!.element.style.height).toBe('450px');
+    act(() => set({ copilotOpen: true }));
+    for (const part of REVIEW_PARTS) {
+      expect([part, col.querySelector(part) === null]).toEqual([part, true]);
+    }
+    // The title folds the pane to its bar and opens it again.
+    act(() => {
+      fireEvent.click(col.querySelector('[data-rs-collapse]') as HTMLElement);
+    });
+    expect(controller.setCollapsed).toHaveBeenLastCalledWith(true);
+    expect(host!.element.style.height).toBe(`${BAR_PX}px`);
+    act(() => {
+      fireEvent.click(col.querySelector('[data-rs-collapse]') as HTMLElement);
+    });
+    expect(host!.element.style.height).toBe('450px');
+    // A new evidence view without the held strip: nothing to open, the bar alone.
+    act(() => set({ docs: { ...controller.getSnapshot().docs!, evidence: makeEvidence() } }));
+    expect(host!.element.style.height).toBe(`${BAR_PX}px`);
+    expect(col.querySelector('[data-rs-collapse]')).toBeNull();
+    expect(col.querySelector('.prs-body')).toBeNull();
     act(() => host!.destroy());
   });
 });

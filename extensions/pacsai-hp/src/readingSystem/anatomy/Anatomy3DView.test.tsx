@@ -181,6 +181,7 @@ function mount(
       anatomy,
       anatomy3dCell,
       setInset: () => {},
+      review: true,
     });
   });
   return { column, destroy: () => act(() => host?.destroy()) };
