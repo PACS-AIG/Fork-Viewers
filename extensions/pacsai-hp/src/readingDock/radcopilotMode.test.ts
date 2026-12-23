@@ -214,7 +214,7 @@ describe('the radcopilot mode', () => {
     expect(typeof headerMenuSubscribe(() => {})).toBe('function');
     expect(m.routes[0].layoutTemplate({}).props.headerMenuOptions).toBe(headerMenuOptions);
     expect(off.props.headerMenuOptions).toBeUndefined();
-    // 19 Oct: the header's mark is RadCopilot™ (the report's name), not the config's.
+    // 19 Oct: the header's mark is RadCopilot® (the report's name), not the config's.
     const h = (type: string, props: Record<string, unknown> | null, ...children: unknown[]) => ({
       type,
       props,
@@ -225,7 +225,7 @@ describe('the radcopilot mode', () => {
       typeof n === 'string' ? n : (n as Node).children.map(text).join('');
     const mark = headerWhiteLabeling.createLogoComponentFn({ createElement: h }) as Node;
     expect(mark.props?.['aria-label']).toBe('RadCopilot');
-    expect(text(mark)).toBe('RADCOPILOTTM');
+    expect(text(mark)).toBe('RADCOPILOT®');
     expect((mark.children[2] as Node).type).toBe('sup');
     expect(off.props.headerWhiteLabeling).toBeUndefined();
     // 21 Oct: the gear's Logout is the dock's (the app's sign-out when the viewer
