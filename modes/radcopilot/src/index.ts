@@ -21,7 +21,7 @@
  *     so there is no "track this series", no SR save and no SR hydrate prompt;
  *     and the series rail on the left (the study browser as one narrow,
  *     fixed-width column, readingDock/seriesRail.ts); and the header's mark is
- *     the report's product, RadCopilot™, in place of the config's PACS AI,
+ *     the report's product, RadCopilot®, in place of the config's PACS AI,
  *     and its patient line gives way where the row is too narrow for it;
  *   - RS-36, with PACSAI_READING_SYSTEM_API set as well: the CT reading
  *     system's pane at the top of the report column, above the island
@@ -239,8 +239,9 @@ type CreateElement = (
  * 19 Oct (WeiWei): the reading window's mark is the report's product name, in
  * place of the config's PACS AI, now that the report's own header row (where
  * the name sat) folds away. The name as the report writes it (RADCOPILOT and a
- * superscript TM), in the style of the viewer's own mark (the deploy repo's
- * config.js whiteLabeling: 16 px, 0.08em, the light part then the cyan one).
+ * raised ®; TM until 23 Dec 2026, WeiWei), in the style of the viewer's own mark
+ * (the deploy repo's config.js whiteLabeling: 16 px, 0.08em, the light part then
+ * the cyan one). The ® is 12 px: at the TM's 9 px it is a blot on a 1x screen.
  * Built with the header's React, as config.js's is.
  */
 const WORDMARK_PART = { fontSize: '16px', letterSpacing: '0.08em' };
@@ -273,13 +274,17 @@ const RADCOPILOT_WHITE_LABELING = {
         {
           style: {
             color: '#EAF6FF',
-            fontSize: '9px',
+            fontSize: '12px',
             fontWeight: 600,
+            lineHeight: 0,
             marginLeft: '2px',
             opacity: 0.7,
+            position: 'relative',
+            top: '-0.35em',
+            verticalAlign: 'baseline',
           },
         },
-        'TM'
+        '®'
       )
     ),
 };
@@ -378,7 +383,7 @@ function modeFactory({ modeConfiguration }: { modeConfiguration?: Record<string,
               // the viewer's gear menu (the report's own header row folds away).
               headerMenuOptions: readingMenuOptions,
               headerMenuSubscribe: readingMenuSubscribe,
-              // 19 Oct: the header's mark is RadCopilot™.
+              // 19 Oct: the header's mark is RadCopilot®.
               headerWhiteLabeling: RADCOPILOT_WHITE_LABELING,
               // 21 Oct: Logout signs out of the app when the viewer holds its sign-in.
               headerLogout: readingLogout,
