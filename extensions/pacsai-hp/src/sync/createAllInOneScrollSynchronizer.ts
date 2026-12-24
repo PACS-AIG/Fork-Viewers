@@ -5,6 +5,7 @@ import {
   metaData,
 } from '@cornerstonejs/core';
 import { SynchronizerManager, Synchronizer } from '@cornerstonejs/tools';
+import { isPlacedByCode } from './placedByCode';
 
 const { createSynchronizer } = SynchronizerManager;
 
@@ -154,6 +155,11 @@ export default function createAllInOneScrollSynchronizer(
           index: srcIdx,
         });
       }
+      return;
+    }
+
+    // A place put back (Return, Back): every pane has its own image already.
+    if (isPlacedByCode(sourceViewport.viewportId, srcIdx)) {
       return;
     }
 

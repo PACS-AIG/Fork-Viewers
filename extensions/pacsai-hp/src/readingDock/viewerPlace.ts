@@ -22,7 +22,17 @@
  * service keeps it), and whether that study is the route's own or a prior.
  * Identifiers only, never patient data; readingDock.ts tells it to the island,
  * which takes it when the reader starts speaking and carries it with the words.
+ *
+ * Rev 11 milestone 16, PR 1 (24 Dec 2026; MEAS-01, U05): the line the reader has
+ * measured (`line`), with its value, unit and its OWN image: `selection` pairs a
+ * selected measurement with the image on screen, which after a scroll, or with a
+ * prior's line still selected, is another one. `openImage` brings one exact image
+ * on screen and says so only once it is there: OHIF's own jump to a measurement
+ * stops on the series' first image when the series was not on screen, and lines do
+ * not outlive the case's opening, so the image is found by itself. `findImage`
+ * finds it again for a report that kept only the image's key (after a reload).
  */
+import { placedByCode } from '../sync/placedByCode';
 import { seriesLabel, type SeriesSeen } from './placeModel';
 
 interface GridViewport {
@@ -51,6 +61,9 @@ interface CsViewport {
   getCurrentImageIdIndex?: () => number;
   getCurrentImageId?: () => string | undefined;
   getImageIds?: () => string[];
+  /** A stack viewport's (a volume one has none). */
+  setImageIdIndex?: (index: number) => unknown;
+  getCamera?: () => { viewPlaneNormal?: unknown } | undefined;
   getDefaultActor?: () => unknown;
   getZoom?: () => number;
   render?: () => void;
@@ -60,7 +73,35 @@ interface DisplaySetLike {
   StudyInstanceUID?: string;
   SeriesNumber?: unknown;
   SeriesInstanceUID?: unknown;
-  images?: ReadonlyArray<{ imageId?: unknown; SOPInstanceUID?: unknown } | null | undefined>;
+  Modality?: unknown;
+  images?: ReadonlyArray<InstanceLike | null | undefined>;
+  /** Milestone 16: the same images, where a display set names them so. */
+  instances?: ReadonlyArray<InstanceLike | null | undefined>;
+}
+/** An image as OHIF holds it, as far as this reads it. */
+interface InstanceLike {
+  imageId?: unknown;
+  SOPInstanceUID?: unknown;
+  InstanceNumber?: unknown;
+  Modality?: unknown;
+  PixelSpacing?: unknown;
+  ImagerPixelSpacing?: unknown;
+  ImagePositionPatient?: unknown;
+  ImageOrientationPatient?: unknown;
+  FrameOfReferenceUID?: unknown;
+}
+/** A measurement as OHIF's service keeps it, as far as this reads it. */
+interface MeasurementLike {
+  uid?: unknown;
+  isSelected?: unknown;
+  toolName?: unknown;
+  /** Per target (an image or a volume): a line's length and unit. */
+  data?: Record<string, { length?: unknown; unit?: unknown } | null | undefined> | null;
+  referenceStudyUID?: unknown;
+  referenceSeriesUID?: unknown;
+  SOPInstanceUID?: unknown;
+  frameNumber?: unknown;
+  displaySetInstanceUID?: unknown;
 }
 export interface ViewerServices {
   viewportGridService: {
@@ -69,6 +110,12 @@ export interface ViewerServices {
     getLayoutOptionsFromState: (state: GridState) => unknown;
     getDisplaySetsUIDsForViewport?: (viewportId: string) => string[] | undefined;
     setActiveViewportId: (viewportId: string) => void;
+    /** Milestone 16: hangs series in viewports, as the series rail does. */
+    setDisplaySetsForViewports?: (updates: unknown) => unknown;
+  };
+  /** Milestone 16: which viewports a series hung in one changes (the protocol's own rule). */
+  hangingProtocolService?: {
+    getViewportsRequireUpdate?: (viewportId: string, displaySetInstanceUID: string) => unknown;
   };
   cornerstoneViewportService: {
     getCornerstoneViewport: (viewportId: string) => CsViewport | null | undefined;
@@ -79,9 +126,7 @@ export interface ViewerServices {
   };
   /** Milestone 25, PR 6: the measurement selected (OHIF keeps `isSelected` from cornerstone's selection). */
   measurementService?: {
-    getMeasurements?: () => ReadonlyArray<
-      { uid?: unknown; isSelected?: unknown } | null | undefined
-    >;
+    getMeasurements?: () => ReadonlyArray<MeasurementLike | null | undefined>;
   };
 }
 
@@ -95,6 +140,45 @@ export interface ViewerSelection {
   /** The route's own study, or a prior of the same patient. */
   timepoint: 'current' | 'prior';
 }
+
+/** Milestone 16 (MEAS-01, U05): one image of the archive, as the island names it. */
+export interface ViewerImage {
+  studyInstanceUid: string;
+  seriesInstanceUid: string;
+  /** Null for a line drawn on a reformat, which lies on no one image. */
+  sopInstanceUid: string | null;
+  /** The frame of a multi-frame image, from 1 (1 for any other). */
+  frame: number;
+  /** The series and image as the reader knows them, where the archive numbers them. */
+  seriesNumber: number | null;
+  instanceNumber: number | null;
+}
+
+/**
+ * Milestone 16 (MEAS-01): a line the reader has measured, as the island takes it
+ * (`setMeasurement`). Facts only: what may be offered is the report's to say.
+ */
+export interface ViewerLine {
+  /** Its annotation's id. */
+  id: string;
+  tool: 'Length';
+  value: number;
+  /** As the viewer labels it: "mm", "px", "cm US Region". */
+  unit: string;
+  /**
+   * Where the image's scale comes from: its own Pixel Spacing; the detector's
+   * (a radiograph: the patient is magnified on it); or none, where OHIF takes
+   * one pixel as 1 mm and still writes "mm".
+   */
+  spacing: 'image' | 'detector' | 'none';
+  modality: string | null;
+  /** The image the line was drawn on, never the one on screen. */
+  image: ViewerImage;
+  timepoint: 'current' | 'prior';
+}
+
+/** Milestone 16 (U05): what came of asking for an image. */
+export type OpenedImage = 'shown' | 'gone' | 'failed';
 
 /** A DICOM UID as the island takes one (digits and dots, at most 64). */
 const DICOM_UID = /^[0-9]+(\.[0-9]+)*$/;
@@ -118,6 +202,47 @@ export function sopInstanceOf(imageId: unknown, images?: DisplaySetLike['images'
     imageId.match(/\/instances\/([0-9.]+)(?:\/|$)/) ?? imageId.match(/[?&]objectUID=([0-9.]+)/);
   return m ? uidOf(m[1]) : null;
 }
+
+// ---- milestone 16: an image and its scale -------------------------------------------------
+const instancesOf = (ds: DisplaySetLike | undefined) => ds?.instances ?? ds?.images ?? [];
+const wholeNumber = (v: unknown): number | null => {
+  const n = typeof v === 'string' && v.trim() ? Number(v) : v;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
+};
+/** Two positive numbers (a spacing), or null. */
+const spacingPair = (v: unknown): [number, number] | null => {
+  const list = Array.isArray(v) ? v.map(Number) : [];
+  return list.length >= 2 && list[0] > 0 && list[1] > 0 ? [list[0], list[1]] : null;
+};
+/** Where an image's scale comes from (ViewerLine.spacing). */
+export function spacingOf(image: InstanceLike | null | undefined): ViewerLine['spacing'] {
+  const own = spacingPair(image?.PixelSpacing);
+  const detector = spacingPair(image?.ImagerPixelSpacing);
+  if (own && !(detector && own[0] === detector[0] && own[1] === detector[1])) {
+    return 'image';
+  }
+  return own || detector ? 'detector' : 'none';
+}
+const vector = (v: unknown, n: number): number[] | null => {
+  const list =
+    Array.isArray(v) || ArrayBuffer.isView(v) ? Array.from(v as ArrayLike<unknown>, Number) : [];
+  return list.length >= n && list.slice(0, n).every(Number.isFinite) ? list.slice(0, n) : null;
+};
+/** The plane an image lies on: its normal and a point of it. */
+function planeOf(
+  image: InstanceLike | null | undefined
+): { normal: number[]; point: number[] } | null {
+  const o = vector(image?.ImageOrientationPatient, 6);
+  const point = vector(image?.ImagePositionPatient, 3);
+  if (!o || !point) {
+    return null;
+  }
+  const normal = [o[1] * o[5] - o[2] * o[4], o[2] * o[3] - o[0] * o[5], o[0] * o[4] - o[1] * o[3]];
+  return { normal, point };
+}
+/** The frame an imageId names (WADO-RS `/frames/3`, WADO-URI `frame=3`), else 1. */
+const frameOf = (imageId: string): number =>
+  Number(imageId.match(/\/frames\/(\d+)/)?.[1] ?? imageId.match(/[?&]frame=(\d+)/)?.[1] ?? 1);
 
 export interface HeldViewport {
   viewportId: string;
@@ -143,6 +268,16 @@ export interface ViewerPlace {
   /** Milestone 25, PR 6: what the reader is looking at now (null: no image on
    *  screen, or no route study to say today's from a prior by). */
   selection: (routeStudyInstanceUid: string | null) => ViewerSelection | null;
+  /** Milestone 16: the one line selected, with its own image (null: none, several, or not a line). */
+  line: (routeStudyInstanceUid: string | null) => ViewerLine | null;
+  /** Milestone 16: the route study's image `isImage` knows by its SOP instance UID, or null. */
+  findImage: (
+    routeStudyInstanceUid: string | null,
+    isImage: (sopInstanceUid: string) => boolean
+  ) => ViewerImage | null;
+  /** Milestone 16: brings this image on screen: 'shown' once it is there, 'gone' when it is no longer
+   *  here. It stops ('failed') as soon as `stillWanted` says no (Return pressed, another case). */
+  openImage: (image: ViewerImage, stillWanted?: () => boolean) => Promise<OpenedImage>;
   /** Puts the held images back; the series that could not be (no longer in the study). */
   restore: (held: HeldView) => Promise<{ missing: string[] }>;
   /** The study's series now (all studies' when none is named). */
@@ -260,9 +395,13 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
   };
 
-  const apply = (cs: CsViewport, view: NonNullable<HeldViewport['view']>) => {
+  const apply = (viewportId: string, cs: CsViewport, view: NonNullable<HeldViewport['view']>) => {
     try {
       if (view.reference && cs.setViewReference) {
+        // Milestone 16: this pane's own image, not a scroll the panes' sync should follow.
+        if (view.imageIndex !== null) {
+          placedByCode(viewportId, view.imageIndex);
+        }
         cs.setViewReference(view.reference);
       }
     } catch (_) {
@@ -357,6 +496,16 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
   };
 
+  const activate = (s: ViewerServices, viewportId: string | null | undefined) => {
+    try {
+      if (viewportId && s.viewportGridService.getState().viewports.has(viewportId)) {
+        s.viewportGridService.setActiveViewportId(viewportId);
+      }
+    } catch (_) {
+      /* the active viewport stays */
+    }
+  };
+
   const restore = async (held: HeldView): Promise<{ missing: string[] }> => {
     const s = services();
     if (!s) {
@@ -412,6 +561,10 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
         findOrCreateViewport,
         isHangingProtocolLayout: true,
       });
+    } else {
+      // Milestone 16: at once, as the layout does it; at the end it came over a second
+      // later, over a viewport the reader had picked meanwhile.
+      activate(s, held.grid.activeViewportId);
     }
     const toApply = held.viewports.filter(v => !missingIds.has(v.viewportId) && v.view);
     const ready = new Map<string, CsViewport>();
@@ -422,7 +575,7 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
           const cs = shows(s, v);
           if (cs) {
             ready.set(v.viewportId, cs);
-            apply(cs, v.view as NonNullable<HeldViewport['view']>);
+            apply(v.viewportId, cs, v.view as NonNullable<HeldViewport['view']>);
           }
         }
       }
@@ -436,7 +589,7 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
       const cs = csOf(s, v.viewportId);
       const view = v.view as NonNullable<HeldViewport['view']>;
       if (cs && ready.has(v.viewportId) && !showsView(cs, view)) {
-        apply(cs, view);
+        apply(v.viewportId, cs, view);
       }
     }
     // Milestone 7: and once more, later, for the zoom and pan alone, where the
@@ -454,13 +607,8 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
         applyPresentation(cs, view);
       }
     }
-    try {
-      const active = held.grid.activeViewportId;
-      if (active && s.viewportGridService.getState().viewports.has(active)) {
-        s.viewportGridService.setActiveViewportId(active);
-      }
-    } catch (_) {
-      /* the active viewport stays */
+    if (!sameGrid) {
+      activate(s, held.grid.activeViewportId);
     }
     return { missing: missing.map(v => v.series) };
   };
@@ -528,5 +676,244 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
   };
 
-  return { capture, restore, series, selection };
+  // ---- milestone 16, PR 1 ------------------------------------------------------------------
+
+  const imageOf = (
+    ds: DisplaySetLike | undefined,
+    at: InstanceLike | null | undefined,
+    ids: { study: string; series: string; sop: string | null; frame: number }
+  ): ViewerImage => ({
+    studyInstanceUid: ids.study,
+    seriesInstanceUid: ids.series,
+    sopInstanceUid: ids.sop,
+    frame: ids.frame,
+    seriesNumber: wholeNumber(ds?.SeriesNumber),
+    instanceNumber: ids.sop ? wholeNumber(at?.InstanceNumber) : null,
+  });
+
+  const line = (routeStudyInstanceUid: string | null): ViewerLine | null => {
+    const s = services();
+    if (!s || !routeStudyInstanceUid) {
+      return null;
+    }
+    try {
+      // Several picked at once: which of them is meant is not ours to say.
+      const picked = (s.measurementService?.getMeasurements?.() ?? []).filter(
+        m => m?.isSelected === true
+      );
+      const m = picked.length === 1 ? picked[0] : null;
+      const study = uidOf(m?.referenceStudyUID);
+      const series = uidOf(m?.referenceSeriesUID);
+      if (!m || m.toolName !== 'Length' || !study || !series) {
+        return null;
+      }
+      if (typeof m.uid !== 'string' || !MEASUREMENT_ID.test(m.uid)) {
+        return null;
+      }
+      const measured = Object.values(m.data ?? {}).find(
+        t => typeof t?.length === 'number' && Number.isFinite(t.length)
+      );
+      if (!measured) {
+        return null;
+      }
+      const ds = s.displaySetService.getDisplaySetByUID(String(m.displaySetInstanceUID ?? ''));
+      const sop = uidOf(m.SOPInstanceUID);
+      const all = instancesOf(ds);
+      const at = sop ? all.find(i => i?.SOPInstanceUID === sop) : all[0];
+      const modality = at?.Modality ?? ds?.Modality;
+      return {
+        id: m.uid,
+        tool: 'Length',
+        value: measured.length as number,
+        unit: typeof measured.unit === 'string' ? measured.unit : '',
+        spacing: spacingOf(at),
+        modality: typeof modality === 'string' && modality ? modality : null,
+        image: imageOf(ds, at, { study, series, sop, frame: wholeNumber(m.frameNumber) || 1 }),
+        timepoint: study === routeStudyInstanceUid ? 'current' : 'prior',
+      };
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const findImage: ViewerPlace['findImage'] = (routeStudyInstanceUid, isImage) => {
+    const s = services();
+    if (!s || !routeStudyInstanceUid) {
+      return null;
+    }
+    try {
+      for (const ds of s.displaySetService.getActiveDisplaySets()) {
+        const series = uidOf(ds.SeriesInstanceUID);
+        if (ds.StudyInstanceUID !== routeStudyInstanceUid || !series) {
+          continue;
+        }
+        for (const at of instancesOf(ds)) {
+          const sop = uidOf(at?.SOPInstanceUID);
+          if (sop && isImage(sop)) {
+            return imageOf(ds, at, { study: routeStudyInstanceUid, series, sop, frame: 1 });
+          }
+        }
+      }
+    } catch (_) {
+      /* not found */
+    }
+    return null;
+  };
+
+  /** The imageId of an image among a viewport's own, or null. */
+  const imageIdIn = (cs: CsViewport, ds: DisplaySetLike, image: ViewerImage): string | null => {
+    const own = instancesOf(ds).find(i => i?.SOPInstanceUID === image.sopInstanceUid)?.imageId;
+    const ids = (cs.getImageIds?.() ?? []).filter(
+      id => id === own || sopInstanceOf(id) === image.sopInstanceUid
+    );
+    return ids.find(id => frameOf(id) === image.frame) ?? (ids.length === 1 ? ids[0] : null);
+  };
+
+  /** The reference that takes a viewport to an image: the image itself in a stack; in a volume
+   *  seen along the image's own axis, its plane. Null where the viewport cannot show it. */
+  const referenceFor = (
+    cs: CsViewport,
+    ds: DisplaySetLike,
+    image: ViewerImage
+  ): Record<string, unknown> | null => {
+    const referencedImageId = imageIdIn(cs, ds, image);
+    if (!referencedImageId) {
+      return null;
+    }
+    if (typeof cs.setImageIdIndex === 'function') {
+      return { referencedImageId };
+    }
+    const at = instancesOf(ds).find(i => i?.SOPInstanceUID === image.sopInstanceUid);
+    const plane = planeOf(at);
+    const seen = vector(cs.getCamera?.()?.viewPlaneNormal, 3);
+    if (!plane || !seen) {
+      return null;
+    }
+    const along = seen.reduce((sum, x, i) => sum + x * plane.normal[i], 0);
+    return Math.abs(along) > 0.999
+      ? {
+          FrameOfReferenceUID: at?.FrameOfReferenceUID,
+          viewPlaneNormal: seen,
+          cameraFocalPoint: plane.point,
+        }
+      : null;
+  };
+
+  const openImage: ViewerPlace['openImage'] = async (image, stillWanted = () => true) => {
+    const s = services();
+    if (!s || !image.sopInstanceUid) {
+      return 'gone';
+    }
+    let ds: DisplaySetLike | undefined;
+    try {
+      ds = s.displaySetService
+        .getActiveDisplaySets()
+        .find(
+          d =>
+            d.StudyInstanceUID === image.studyInstanceUid &&
+            d.SeriesInstanceUID === image.seriesInstanceUid &&
+            instancesOf(d).some(i => i?.SOPInstanceUID === image.sopInstanceUid)
+        );
+    } catch (_) {
+      ds = undefined;
+    }
+    if (!ds) {
+      return 'gone';
+    }
+    let set = ds;
+    const uid = ds.displaySetInstanceUID;
+    const until = Date.now() + VIEW_READY_MS;
+    try {
+      const state = s.viewportGridService.getState();
+      const grid = [...state.viewports.values()];
+      const active = state.activeViewportId;
+      const pick = (list: GridViewport[]) =>
+        list.find(v => v.viewportId === active) ?? list[0] ?? null;
+      const canShow = (viewportId: string, from: DisplaySetLike) => {
+        const cs = csOf(s, viewportId);
+        return cs && referenceFor(cs, from, image) ? cs : null;
+      };
+      // What a viewport has on screen with the image in it: its series, or the study's
+      // all-in-one, which holds the images of several.
+      const setIn = (v: GridViewport): DisplaySetLike | undefined =>
+        (v.displaySetInstanceUIDs ?? [])
+          .map(id => s.displaySetService.getDisplaySetByUID(id))
+          .find(
+            d =>
+              !!d &&
+              d.StudyInstanceUID === image.studyInstanceUid &&
+              instancesOf(d).some(i => i?.SOPInstanceUID === image.sopInstanceUid) &&
+              !!canShow(v.viewportId, d)
+          );
+      // That viewport; else the series is hung in one showing this study (never over a
+      // prior while one does), as the series rail hangs it.
+      let target = pick(grid.filter(v => !!setIn(v)));
+      const hung = !target;
+      set = (target && setIn(target)) ?? set;
+      if (!target) {
+        const studyOf = (v: GridViewport) =>
+          s.displaySetService.getDisplaySetByUID(v.displaySetInstanceUIDs?.[0] ?? '')
+            ?.StudyInstanceUID;
+        target = pick(grid.filter(v => studyOf(v) === image.studyInstanceUid)) ?? pick(grid);
+        if (!target || !s.viewportGridService.setDisplaySetsForViewports) {
+          return 'failed';
+        }
+        s.viewportGridService.setDisplaySetsForViewports(
+          s.hangingProtocolService?.getViewportsRequireUpdate?.(target.viewportId, uid) ?? [
+            { viewportId: target.viewportId, displaySetInstanceUIDs: [uid] },
+          ]
+        );
+      }
+      const { viewportId } = target;
+      s.viewportGridService.setActiveViewportId(viewportId);
+      const isThere = (): boolean => {
+        const id = csOf(s, viewportId)?.getCurrentImageId?.();
+        return (
+          !!id &&
+          sopInstanceOf(id, instancesOf(set)) === image.sopInstanceUid &&
+          frameOf(id) === image.frame
+        );
+      };
+      const go = () => {
+        const cs = canShow(viewportId, set);
+        const reference = cs && referenceFor(cs, set, image);
+        if (cs && reference) {
+          cs.setViewReference?.(reference);
+          cs.render?.();
+        }
+      };
+      const arrive = async (): Promise<boolean> => {
+        for (let n = 0; stillWanted(); n++) {
+          if (isThere()) {
+            return true;
+          }
+          if (Date.now() > until) {
+            return false;
+          }
+          // Asked again while the series is still being hung: a viewport not ready drops it.
+          if (n % 5 === 0) {
+            go();
+          }
+          await sleep(win, 60);
+        }
+        return false;
+      };
+      if (!(await arrive())) {
+        return 'failed';
+      }
+      // OHIF puts its own remembered image over a series just hung, a moment later.
+      const stays = async (after: number): Promise<boolean> => {
+        await sleep(win, after);
+        return arrive();
+      };
+      if (hung && !((await stays(VIEW_SETTLE_MS)) && (await stays(VIEW_LATE_SETTLE_MS)))) {
+        return 'failed';
+      }
+      return 'shown';
+    } catch (_) {
+      return 'failed';
+    }
+  };
+
+  return { capture, restore, series, selection, line, findImage, openImage };
 }

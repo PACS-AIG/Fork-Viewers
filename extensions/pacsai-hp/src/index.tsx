@@ -38,6 +38,7 @@ import {
   currentReadingDock,
   ensureReadingDock,
   readingDockEnabled,
+  setReadingToolBusy,
   setReadingViewerUser,
   setReadingViewerServices,
 } from './readingDock/session';
@@ -71,7 +72,10 @@ import {
   metaData as csMetaData,
 } from '@cornerstonejs/core';
 import { loadImageForVolume } from './readingSystem/anatomy/volumeLoader';
-import { ToolGroupManager as CsToolGroupManager } from '@cornerstonejs/tools';
+import {
+  ToolGroupManager as CsToolGroupManager,
+  state as csToolsState,
+} from '@cornerstonejs/tools';
 import { READING_MODES_UITYPE, REFINE_AVAILABLE_EVALUATOR } from './getToolbarModule';
 import initAllInOneAutoRefresh from './allinone/initAllInOneAutoRefresh';
 import initScrollSyncBinding from './sync/initScrollSyncBinding';
@@ -124,6 +128,9 @@ const pacsaiHpExtension: Types.Extensions.Extension = {
     // items are handed `servicesManager` only, and a prior swap needs to create
     // display sets for the chosen study before re-hanging.
     configurePriorSwitching({ servicesManager, extensionManager });
+
+    // Milestone 16, PR 1: a measured line is told to the report once no tool is being used on it.
+    setReadingToolBusy(() => csToolsState?.isInteractingWithTool === true);
 
     // RS-36: the CT analysis pane's anatomy layers draw on cornerstone's viewports; a click
     // on them picks a structure only under a left-button tool that does nothing with a click.
