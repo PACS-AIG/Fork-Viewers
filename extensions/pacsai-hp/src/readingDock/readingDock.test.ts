@@ -1,6 +1,7 @@
 import { studyRefFor } from '@ohif/core/src/utils/attempt/attemptTrace';
 import {
   IMAGES_WIDTH_VAR,
+  LINE_SETTLE_MS,
   createReadingDock,
   isErrorPath,
   isReadingPath,
@@ -1409,5 +1410,234 @@ describe('milestone 25, PR 6: the selection and the keys', () => {
     document.body.dispatchEvent(old);
     expect(old.defaultPrevented).toBe(false);
     expect(d.getSnapshot().place.holds).toBe(before + 1);
+  });
+});
+
+/**
+ * Rev 11 milestone 16, PR 1 (MEAS-01, U05): the line the reader has measured, told once it
+ * is finished and only while the app takes lines; an image the report asks for, and Return.
+ */
+describe('milestone 16, PR 1: a measured line, its image and the way back', () => {
+  const line = {
+    id: 'line-1',
+    tool: 'Length',
+    value: 45.1,
+    unit: 'mm',
+    spacing: 'image',
+    modality: 'CT',
+    image: {
+      studyInstanceUid: A,
+      seriesInstanceUid: `${A}.4`,
+      sopInstanceUid: `${A}.4.5`,
+      frame: 1,
+      seriesNumber: 4,
+      instanceNumber: 5,
+    },
+    timepoint: 'current',
+  };
+  function setUp({ on = true, take = true, opens = 'shown' as string } = {}) {
+    const isl = fakeIsland();
+    const told: unknown[] = [];
+    let takes = take;
+    const setMeasurement = jest.fn((l: unknown) => {
+      if (takes) {
+        told.push(l);
+      }
+      return takes;
+    });
+    Object.assign(isl.handle, { setMeasurement });
+    const at = { line: line as unknown, busy: false, opens };
+    const order: string[] = [];
+    const did = <T>(what: string, answer: T): T => {
+      order.push(what);
+      return answer;
+    };
+    const viewerPlace = {
+      capture: jest.fn(() => did('capture', { grid: 'before' })),
+      restore: jest.fn(async () => did('restore', { missing: [] })),
+      series: () => [],
+      selection: () => null,
+      line: jest.fn(() => at.line),
+      findImage: jest.fn((_: string, is: (sop: string) => boolean) =>
+        is(`${A}.4.5`) ? line.image : null
+      ),
+      openImage: jest.fn(async () => did('open', at.opens)),
+    };
+    dock = createReadingDock({
+      win: window,
+      load: async () => ({
+        ok: true,
+        module: isl.module as never,
+        build: 'test',
+        ...(on ? { measurementUse: true } : {}),
+      }),
+      isReadingPath,
+      isErrorPath,
+      viewerPlace: viewerPlace as never,
+      toolBusy: () => at.busy,
+    });
+    return { d: dock, isl, told, at, order, viewerPlace, takeNow: (v: boolean) => (takes = v) };
+  }
+  const settled = () => jest.advanceTimersByTime(LINE_SETTLE_MS);
+  type Asks = {
+    onFindImage: (is: (sop: string) => boolean) => unknown;
+    onOpenImage: (image: unknown) => Promise<string>;
+    onReturnFromImage: () => Promise<boolean>;
+  };
+  const asks = (isl: ReturnType<typeof fakeIsland>) => isl.options() as unknown as Asks;
+  const up = async (o: Parameters<typeof setUp>[0] = {}) => {
+    const f = setUp(o);
+    f.d.enter(A);
+    await flush();
+    settled();
+    return f;
+  };
+
+  it('tells the line once the report is up, again only when it changed, and when it is gone', async () => {
+    const f = await up();
+    expect(f.told).toEqual([line]);
+    f.d.lineChanged();
+    settled();
+    expect(f.told).toHaveLength(1);
+    f.at.line = { ...line, value: 47.2 };
+    f.d.lineChanged();
+    settled();
+    f.at.line = null;
+    f.d.lineChanged();
+    settled();
+    expect(f.told).toEqual([line, { ...line, value: 47.2 }, null]);
+  });
+
+  it('waits until the line is finished: nothing while the tool is in use, click then click included', async () => {
+    const f = await up();
+    f.at.busy = true;
+    f.at.line = { ...line, value: 12 };
+    f.d.lineChanged();
+    for (let i = 0; i < 20; i++) {
+      settled();
+    }
+    expect(f.told).toHaveLength(1);
+    f.at.line = { ...line, value: 51 };
+    f.at.busy = false;
+    settled();
+    expect(f.told[1]).toEqual({ ...line, value: 51 });
+    expect(f.told).toHaveLength(2);
+  });
+
+  it('nothing crosses with the switch off, and an older report without the call is told nothing', async () => {
+    const off = await up({ on: false });
+    off.d.lineChanged();
+    settled();
+    expect(off.viewerPlace.line).not.toHaveBeenCalled();
+    expect(off.told).toEqual([]);
+    expect(asks(off.isl).onOpenImage).toBeUndefined();
+    expect(asks(off.isl).onFindImage).toBeUndefined();
+    await off.d.destroy();
+    const old = setUp();
+    delete (old.isl.handle as Record<string, unknown>).setMeasurement;
+    old.d.enter(A);
+    await flush();
+    expect(settled).not.toThrow();
+  });
+
+  it('a line the report refused is told again at the next change', async () => {
+    const f = await up({ take: false });
+    expect(f.told).toEqual([]);
+    f.takeNow(true);
+    f.d.lineChanged();
+    settled();
+    expect(f.told).toEqual([line]);
+  });
+
+  it('opens an image of the open case, keeping where the reader was once, and Return puts it back once', async () => {
+    const f = await up();
+    const a = asks(f.isl);
+    expect(a.onFindImage(sop => sop.endsWith('.5'))).toEqual(line.image);
+    expect(await a.onOpenImage(line.image)).toBe('shown');
+    expect(await a.onOpenImage({ ...line.image, sopInstanceUid: `${A}.4.9` })).toBe('shown');
+    expect(f.order).toEqual(['capture', 'open', 'open']);
+    expect(await a.onReturnFromImage()).toBe(true);
+    expect(f.viewerPlace.restore).toHaveBeenCalledWith({ grid: 'before' });
+    expect(await a.onReturnFromImage()).toBe(false);
+    expect(f.viewerPlace.restore).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses another case's image, and goes back by itself when the image is not here", async () => {
+    const f = await up({ opens: 'gone' });
+    const a = asks(f.isl);
+    expect(await a.onOpenImage({ ...line.image, studyInstanceUid: B })).toBe('gone');
+    expect(f.order).toEqual([]);
+    expect(await a.onOpenImage(line.image)).toBe('gone');
+    await flush();
+    expect(f.order).toEqual(['capture', 'open', 'restore']);
+    expect(await a.onReturnFromImage()).toBe(false);
+  });
+
+  it('from the report alone, the images come back beside it; Return shows the report alone again, unless the reader chose since', async () => {
+    const f = await up();
+    const a = asks(f.isl);
+    // Images is refused until the report's microphone state is known
+    f.isl.options().onDictation({ started: true, busy: false, available: true, pending: 0 });
+    f.d.setMode('report');
+    await a.onOpenImage(line.image);
+    expect(f.d.layoutNow().mode).toBe('both');
+    await a.onReturnFromImage();
+    expect(f.d.layoutNow().mode).toBe('report');
+    await a.onOpenImage(line.image);
+    f.d.setMode('images');
+    await a.onReturnFromImage();
+    expect(f.d.layoutNow().mode).toBe('images');
+  });
+
+  it("in a window too narrow for both, the images come up in the report's place, and Return puts the panes back", async () => {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1180 });
+    const f = await up();
+    const a = asks(f.isl);
+    const shown = () => f.d.getSnapshot().mode;
+    expect(shown()).toBe('report');
+    // Images is refused until the report's microphone state is known: never opened out of sight
+    expect(await a.onOpenImage(line.image)).toBe('failed');
+    expect(f.viewerPlace.openImage).not.toHaveBeenCalled();
+    expect(shown()).toBe('report');
+    f.isl.options().onDictation({ started: true, busy: false, available: true, pending: 0 });
+    expect(await a.onOpenImage(line.image)).toBe('shown');
+    expect(shown()).toBe('images');
+    await a.onReturnFromImage();
+    expect([shown(), f.d.layoutNow().mode]).toEqual(['report', 'both']);
+    // back at the report by its own mode first, then Return: the panes as they were
+    await a.onOpenImage(line.image);
+    f.d.setMode('report');
+    await a.onReturnFromImage();
+    expect([shown(), f.d.layoutNow().mode]).toEqual(['report', 'both']);
+  });
+
+  it('a case change ends the way back', async () => {
+    const f = await up();
+    const a = asks(f.isl);
+    await a.onOpenImage(line.image);
+    f.d.enter(B);
+    await flush();
+    expect(await a.onReturnFromImage()).toBe(false);
+    expect(f.viewerPlace.restore).not.toHaveBeenCalled();
+  });
+
+  it('a Return while the image is still opening ends the opening', async () => {
+    const f = await up();
+    const a = asks(f.isl);
+    let wanted: (() => boolean) | undefined;
+    let answer: (v: string) => void = () => undefined;
+    f.viewerPlace.openImage.mockImplementationOnce(((_: unknown, w: () => boolean) => {
+      wanted = w;
+      return new Promise<string>(r => (answer = r));
+    }) as never);
+    const opening = a.onOpenImage(line.image);
+    await flush();
+    expect(wanted!()).toBe(true);
+    await a.onReturnFromImage();
+    expect(wanted!()).toBe(false);
+    answer('failed');
+    expect(await opening).toBe('failed');
+    // the opening that was ended does not go back a second time
+    expect(f.viewerPlace.restore).toHaveBeenCalledTimes(1);
   });
 });

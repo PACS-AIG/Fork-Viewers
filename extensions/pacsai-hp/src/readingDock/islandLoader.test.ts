@@ -36,6 +36,17 @@ describe('loadIsland', () => {
     expect(asked).toEqual([`${FLAGS_PATH} {"credentials":"same-origin","cache":"no-store"}`, ISLAND_LOADER_PATH]);
   });
 
+  it('says the app takes measured lines only when its switch is exactly on (milestone 16)', async () => {
+    const at = async (flags: Record<string, unknown>) =>
+      loadIsland({
+        fetchFn: answer(200, { viewerHost: true, ...flags }),
+        importFn: async () => v1Module,
+      });
+    expect(await at({ measurementUse: true })).toMatchObject({ ok: true, measurementUse: true });
+    expect(await at({})).not.toHaveProperty('measurementUse');
+    expect(await at({ measurementUse: 'true' })).not.toHaveProperty('measurementUse');
+  });
+
   it('never imports when the app does not serve the island (WORKSPACE_VIEWER_HOST off)', async () => {
     const importFn = jest.fn();
     const r = await loadIsland({ fetchFn: answer(200, { viewerHost: false, caseSwitch: true }), importFn });

@@ -6,7 +6,14 @@
  * zoom and pan too, and a later one puts back the zoom and pan alone, only
  * while the slice and window are still the held ones.
  */
-import { createViewerPlace, VIEW_LATE_SETTLE_MS, VIEW_SETTLE_MS } from './viewerPlace';
+import { isPlacedByCode } from '../sync/placedByCode';
+import {
+  createViewerPlace,
+  spacingOf,
+  VIEW_LATE_SETTLE_MS,
+  VIEW_SETTLE_MS,
+  type ViewerImage,
+} from './viewerPlace';
 
 type View = {
   idx: number;
@@ -120,6 +127,16 @@ describe('F58: putting the held view back (zoom and pan, milestone 7)', () => {
     });
     expect(f.view.zoom).toBe(1.4);
     expect(f.view.pan).toEqual([3, -2]);
+  });
+
+  // Milestone 16: the panes' scroll syncs would take an image put back for the reader's scroll
+  it("an image put back is told to the scroll syncs as not the reader's", async () => {
+    const f = fakeViewer(HELD);
+    jest.advanceTimersByTime(5000); // past what the tests above put back
+    expect(isPlacedByCode('vp-0', HELD.idx)).toBe(false);
+    await restoreWith(f, 0, () => undefined);
+    expect(isPlacedByCode('vp-0', HELD.idx)).toBe(true);
+    expect(isPlacedByCode('vp-0', HELD.idx + 1)).toBe(false);
   });
 
   it('the later check leaves a reader who scrolled since alone', async () => {
@@ -236,5 +253,301 @@ describe("the reader's selection (milestone 25, PR 6)", () => {
     expect(sopInstanceOf('wadouri:/wado?objectUID=1.2.5&x=1')).toBe('1.2.5');
     expect(sopInstanceOf('wadors:/instances/1.2.x/frames/1')).toBeNull();
     expect(sopInstanceOf(null)).toBeNull();
+  });
+});
+
+/**
+ * Rev 11 milestone 16, PR 1 (MEAS-01, U05): the line the reader has measured, told with
+ * its own image whatever is on screen, and one exact image brought back on screen.
+ * Invented studies only.
+ */
+describe('a measured line and its image (milestone 16, PR 1)', () => {
+  const ROUTE = '1.2.840.9.1';
+  const PRIOR = '1.2.840.9.2';
+  const imageId = (series: string, n: number, frame = 1) =>
+    `wadors:https://pacs.example/studies/${ROUTE}/series/${series}/instances/${series}.${n}/frames/${frame}`;
+  const instance = (series: string, n: number, over = {}) => ({
+    SOPInstanceUID: `${series}.${n}`,
+    InstanceNumber: n,
+    Modality: 'CT',
+    PixelSpacing: [0.8, 0.8],
+    ImagePositionPatient: [0, 0, n * 2],
+    ImageOrientationPatient: [1, 0, 0, 0, 1, 0],
+    FrameOfReferenceUID: '1.2.840.9.9',
+    imageId: imageId(series, n),
+    ...over,
+  });
+  const set = (study: string, n: number, over = {}) => {
+    const series = `${study}.${n}`;
+    return {
+      displaySetInstanceUID: `ds-${series}`,
+      StudyInstanceUID: study,
+      SeriesInstanceUID: series,
+      SeriesNumber: n,
+      instances: [1, 2, 3, 4, 5].map(i => instance(series, i, over)),
+    };
+  };
+  type Line = Record<string, unknown>;
+  function viewer(options: { late?: number; volume?: number[]; drops?: number } = {}) {
+    const sets = [set(ROUTE, 1), set(ROUTE, 2), set(PRIOR, 1)];
+    const lines: Line[] = [];
+    const cs = (uid: string) => {
+      const ds = sets.find(d => d.displaySetInstanceUID === uid)!;
+      const ids = ds.instances.map(i => i.imageId as string);
+      let at = 0;
+      let drops = options.drops ?? 0;
+      return {
+        ids,
+        go: (n: number) => (at = n),
+        getCurrentImageId: () => ids[at],
+        getImageIds: () => ids,
+        getDefaultActor: () => ({}),
+        getCamera: () => ({ viewPlaneNormal: options.volume ?? [0, 0, -1] }),
+        ...(options.volume ? {} : { setImageIdIndex: () => undefined }),
+        setViewReference: jest.fn(
+          (ref: { referencedImageId?: string; cameraFocalPoint?: number[] }) => {
+            if (drops-- > 0) {
+              return;
+            }
+            at = ref.referencedImageId
+              ? ids.indexOf(ref.referencedImageId)
+              : ds.instances.findIndex(
+                  i => i.ImagePositionPatient[2] === ref.cameraFocalPoint?.[2]
+                );
+          }
+        ),
+        render: () => undefined,
+      };
+    };
+    const state = {
+      layout: { numRows: 1, numCols: 2 },
+      viewports: new Map([
+        ['a', { viewportId: 'a', displaySetInstanceUIDs: [sets[0].displaySetInstanceUID] }],
+        ['b', { viewportId: 'b', displaySetInstanceUIDs: [sets[2].displaySetInstanceUID] }],
+      ]),
+      activeViewportId: 'a',
+    };
+    const shown: Record<string, ReturnType<typeof cs>> = {
+      a: cs(sets[0].displaySetInstanceUID),
+      b: cs(sets[2].displaySetInstanceUID),
+    };
+    const setDisplaySetsForViewports = jest.fn(
+      (updates: Array<{ viewportId: string; displaySetInstanceUIDs: string[] }>) => {
+        for (const u of updates) {
+          state.viewports.get(u.viewportId)!.displaySetInstanceUIDs = u.displaySetInstanceUIDs;
+          shown[u.viewportId] = cs(u.displaySetInstanceUIDs[0]);
+          // OHIF's own remembered image, a moment after the series is hung
+          if (options.late !== undefined) {
+            const vp = shown[u.viewportId];
+            setTimeout(() => vp.go(options.late!), 250);
+          }
+        }
+      }
+    );
+    const services = {
+      viewportGridService: {
+        getState: () => state,
+        setLayout: () => undefined,
+        getLayoutOptionsFromState: () => ({}),
+        setActiveViewportId: jest.fn((id: string) => {
+          state.activeViewportId = id;
+        }),
+        setDisplaySetsForViewports,
+      },
+      cornerstoneViewportService: { getCornerstoneViewport: (id: string) => shown[id] },
+      displaySetService: {
+        getDisplaySetByUID: (uid: string) => sets.find(d => d.displaySetInstanceUID === uid),
+        getActiveDisplaySets: () => sets,
+      },
+      measurementService: { getMeasurements: () => lines },
+    };
+    const measure = (ds: (typeof sets)[number], n: number, over: Line = {}) => {
+      const line: Line = {
+        uid: `line-${lines.length + 1}`,
+        isSelected: true,
+        toolName: 'Length',
+        data: { 'imageId:x': { length: 45.108, unit: 'mm' } },
+        referenceStudyUID: ds.StudyInstanceUID,
+        referenceSeriesUID: ds.SeriesInstanceUID,
+        SOPInstanceUID: `${ds.SeriesInstanceUID}.${n}`,
+        frameNumber: 1,
+        displaySetInstanceUID: ds.displaySetInstanceUID,
+        ...over,
+      };
+      lines.forEach(l => (l.isSelected = false));
+      lines.push(line);
+      return line;
+    };
+    return {
+      services,
+      state,
+      sets,
+      shown,
+      lines,
+      measure,
+      setDisplaySetsForViewports,
+      place: createViewerPlace(() => services as never, window),
+    };
+  }
+  const imageAt = (f: ReturnType<typeof viewer>, ds: number, n: number): ViewerImage => ({
+    studyInstanceUid: f.sets[ds].StudyInstanceUID,
+    seriesInstanceUid: f.sets[ds].SeriesInstanceUID,
+    sopInstanceUid: `${f.sets[ds].SeriesInstanceUID}.${n}`,
+    frame: 1,
+    seriesNumber: f.sets[ds].SeriesNumber,
+    instanceNumber: n,
+  });
+  const opened = async (
+    f: ReturnType<typeof viewer>,
+    image: ViewerImage,
+    wanted?: () => boolean
+  ) => {
+    let answer: string | null = null;
+    void f.place.openImage(image, wanted).then(a => (answer = a));
+    for (let ms = 0; answer === null && ms < 20_000; ms += 50) {
+      await jest.advanceTimersByTimeAsync(50);
+    }
+    return answer;
+  };
+  const on = (f: ReturnType<typeof viewer>, id: string) => f.shown[id].getCurrentImageId();
+
+  it("tells the line's own image after a scroll and with another viewport active, never the one on screen", () => {
+    const f = viewer();
+    f.measure(f.sets[0], 5);
+    f.shown.a.go(1);
+    const want = {
+      id: 'line-1',
+      tool: 'Length',
+      value: 45.108,
+      unit: 'mm',
+      spacing: 'image',
+      modality: 'CT',
+      image: imageAt(f, 0, 5),
+      timepoint: 'current',
+    };
+    expect(f.place.line(ROUTE)).toEqual(want);
+    f.state.activeViewportId = 'b';
+    expect(f.place.line(ROUTE)).toEqual(want);
+  });
+
+  it("a prior's line is a prior's, whatever viewport is active; two equal lines are two", () => {
+    const f = viewer();
+    f.measure(f.sets[2], 2);
+    f.state.activeViewportId = 'a';
+    expect(f.place.line(ROUTE)).toMatchObject({ timepoint: 'prior', image: imageAt(f, 2, 2) });
+    f.measure(f.sets[0], 2);
+    const one = f.place.line(ROUTE);
+    f.measure(f.sets[0], 4);
+    const two = f.place.line(ROUTE);
+    expect(one!.value).toBe(two!.value);
+    expect([one!.id, one!.image.sopInstanceUid]).not.toEqual([two!.id, two!.image.sopInstanceUid]);
+  });
+
+  it('none for no line, several picked, another tool, or one with no length yet; a reformat has no image', () => {
+    const f = viewer();
+    expect(f.place.line(ROUTE)).toBeNull();
+    f.measure(f.sets[0], 1);
+    expect(f.place.line(null)).toBeNull();
+    f.measure(f.sets[0], 2);
+    f.lines[0].isSelected = true;
+    expect(f.place.line(ROUTE)).toBeNull();
+    f.measure(f.sets[0], 2, { toolName: 'Bidirectional' });
+    expect(f.place.line(ROUTE)).toBeNull();
+    f.measure(f.sets[0], 2, { data: {} });
+    expect(f.place.line(ROUTE)).toBeNull();
+    f.measure(f.sets[0], 2, { SOPInstanceUID: undefined });
+    expect(f.place.line(ROUTE)!.image).toMatchObject({
+      sopInstanceUid: null,
+      instanceNumber: null,
+    });
+  });
+
+  it("says where the image's scale comes from", () => {
+    expect(spacingOf({ PixelSpacing: [0.8, 0.8] })).toBe('image');
+    expect(spacingOf({ PixelSpacing: ['0.7', '0.7'], ImagerPixelSpacing: [0.9, 0.9] })).toBe(
+      'image'
+    );
+    expect(spacingOf({ PixelSpacing: [0.15, 0.15], ImagerPixelSpacing: [0.15, 0.15] })).toBe(
+      'detector'
+    );
+    expect(spacingOf({ ImagerPixelSpacing: [0.15, 0.15] })).toBe('detector');
+    expect(spacingOf({})).toBe('none');
+    expect(spacingOf({ PixelSpacing: [0, 0] })).toBe('none');
+    expect(spacingOf(null)).toBe('none');
+  });
+
+  it("finds the route study's image by a key only the report knows, never a prior's", () => {
+    const f = viewer();
+    expect(f.place.findImage(ROUTE, sop => sop.endsWith('.2.4'))).toEqual(imageAt(f, 1, 4));
+    expect(f.place.findImage(ROUTE, sop => sop === `${PRIOR}.1.2`)).toBeNull();
+    expect(f.place.findImage(null, () => true)).toBeNull();
+  });
+
+  it('opens the image where its series is on screen, and activates that viewport', async () => {
+    const f = viewer();
+    f.state.activeViewportId = 'b';
+    expect(await opened(f, imageAt(f, 0, 4))).toBe('shown');
+    expect(on(f, 'a')).toBe(imageId(`${ROUTE}.1`, 4));
+    expect(f.state.activeViewportId).toBe('a');
+    expect(f.setDisplaySetsForViewports).not.toHaveBeenCalled();
+  });
+
+  it("hangs the series when it is not on screen, over this study's viewport and not the prior's", async () => {
+    const f = viewer();
+    f.state.activeViewportId = 'b';
+    expect(await opened(f, imageAt(f, 1, 5))).toBe('shown');
+    expect(on(f, 'a')).toBe(imageId(`${ROUTE}.2`, 5));
+    expect(f.state.viewports.get('b')!.displaySetInstanceUIDs).toEqual([
+      f.sets[2].displaySetInstanceUID,
+    ]);
+  });
+
+  it('opens it in the all-in-one on screen, which holds the images of several series', async () => {
+    const f = viewer();
+    const all = {
+      ...set(ROUTE, 9),
+      SeriesInstanceUID: `${ROUTE}.all`,
+      instances: [...f.sets[0].instances, ...f.sets[1].instances],
+    };
+    f.sets.push(all);
+    f.setDisplaySetsForViewports([
+      { viewportId: 'a', displaySetInstanceUIDs: [all.displaySetInstanceUID] },
+    ]);
+    f.setDisplaySetsForViewports.mockClear();
+    expect(await opened(f, imageAt(f, 1, 4))).toBe('shown');
+    expect(on(f, 'a')).toBe(imageId(`${ROUTE}.2`, 4));
+    expect(f.setDisplaySetsForViewports).not.toHaveBeenCalled();
+  });
+
+  it("asks again when the viewport drops it, and when OHIF's remembered image lands over it", async () => {
+    const f = viewer({ drops: 2, late: 0 });
+    expect(await opened(f, imageAt(f, 1, 3))).toBe('shown');
+    expect(on(f, 'a')).toBe(imageId(`${ROUTE}.2`, 3));
+  });
+
+  it("goes to the image's plane in a volume seen along its axis; not in one seen across it", async () => {
+    const along = viewer({ volume: [0, 0, 1] });
+    expect(await opened(along, imageAt(along, 0, 3))).toBe('shown');
+    expect(on(along, 'a')).toBe(imageId(`${ROUTE}.1`, 3));
+    const across = viewer({ volume: [1, 0, 0] });
+    expect(await opened(across, imageAt(across, 0, 3))).toBe('failed');
+  });
+
+  it('says an image that is gone, and never shows another for it', async () => {
+    const f = viewer();
+    expect(await opened(f, { ...imageAt(f, 0, 3), sopInstanceUid: '1.2.3' })).toBe('gone');
+    expect(await opened(f, { ...imageAt(f, 0, 3), seriesInstanceUid: '1.2.3' })).toBe('gone');
+    expect(await opened(f, { ...imageAt(f, 0, 3), sopInstanceUid: null })).toBe('gone');
+    expect(on(f, 'a')).toBe(imageId(`${ROUTE}.1`, 1));
+  });
+
+  it('stops as soon as it is no longer wanted', async () => {
+    const f = viewer({ drops: 1000 });
+    let wanted = true;
+    setTimeout(() => (wanted = false), 400);
+    expect(await opened(f, imageAt(f, 0, 4), () => wanted)).toBe('failed');
+    const asked = f.shown.a.setViewReference.mock.calls.length;
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(f.shown.a.setViewReference.mock.calls.length).toBe(asked);
   });
 });

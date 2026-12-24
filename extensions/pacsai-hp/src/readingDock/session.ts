@@ -166,6 +166,8 @@ export function setReadingViewerServices(services: unknown): void {
  * viewport's) and when a measurement is selected or let go (OHIF's measurement
  * events). Each tells the dock, which tells the island at most once a
  * SELECTION_EVERY_MS. One watch per services object.
+ * Milestone 16, PR 1: the measurement events also say a line may be new, changed,
+ * picked or gone (the dock tells it once finished: `lineChanged`).
  */
 const NEW_IMAGE_EVENTS = ['CORNERSTONE_STACK_NEW_IMAGE', 'CORNERSTONE_VOLUME_NEW_IMAGE'] as const;
 type PubSubLike = {
@@ -185,8 +187,12 @@ function watchSelection(services: ViewerServices | null): void {
     return;
   }
   const changed = () => currentReadingDock()?.selectionChanged();
+  const measured = () => {
+    changed();
+    currentReadingDock()?.lineChanged();
+  };
   const stops: Array<() => void> = [];
-  const listen = (service: unknown, names: readonly string[]) => {
+  const listen = (service: unknown, names: readonly string[], told = changed) => {
     const pubSub = service as PubSubLike | null | undefined;
     for (const name of names) {
       const event = pubSub?.EVENTS?.[name];
@@ -194,7 +200,7 @@ function watchSelection(services: ViewerServices | null): void {
         continue;
       }
       try {
-        const sub = pubSub.subscribe(event, changed);
+        const sub = pubSub.subscribe(event, told);
         if (typeof sub?.unsubscribe === 'function') {
           stops.push(() => sub.unsubscribe?.());
         }
@@ -208,11 +214,11 @@ function watchSelection(services: ViewerServices | null): void {
     'GRID_STATE_CHANGED',
     'VIEWPORTS_READY',
   ]);
-  listen(services.measurementService, [
-    'MEASUREMENT_UPDATED',
-    'MEASUREMENT_REMOVED',
-    'MEASUREMENTS_CLEARED',
-  ]);
+  listen(
+    services.measurementService,
+    ['MEASUREMENT_ADDED', 'MEASUREMENT_UPDATED', 'MEASUREMENT_REMOVED', 'MEASUREMENTS_CLEARED'],
+    measured
+  );
   for (const type of NEW_IMAGE_EVENTS) {
     document.addEventListener(type, changed, true);
     stops.push(() => document.removeEventListener(type, changed, true));
@@ -250,6 +256,15 @@ export function readingViewerHotkeys(): Array<{ label: string; keys: string[] }>
     }
   }
   return out;
+}
+
+/**
+ * Milestone 16, PR 1: whether a tool is being used on the images now (cornerstone's own
+ * state, handed in at registration: this module loads without it).
+ */
+let toolBusySource: (() => unknown) | null = null;
+export function setReadingToolBusy(source: (() => unknown) | null): void {
+  toolBusySource = typeof source === 'function' ? source : null;
 }
 
 /** Milestone 7 (Arrange): the same services, as the mode handed them in (null before). */
@@ -303,6 +318,7 @@ export function ensureReadingDock(): ReadingDock {
     channel: readingChannelDeps(),
     viewerUser: viewerUserSub,
     viewerUserIsApp,
+    toolBusy: () => toolBusySource?.() === true,
     signOutOfApp: () =>
       signOutOfApp({
         fetchFn: (url, init) => window.fetch(url, init as RequestInit),

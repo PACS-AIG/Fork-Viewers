@@ -15,7 +15,7 @@
  * outcome is unit-tested (islandLoader.test.ts).
  */
 
-import type { ViewerSelection } from './viewerPlace';
+import type { ViewerLine, ViewerSelection } from './viewerPlace';
 
 export const ISLAND_API = 'pacsai.reportIsland';
 export const ISLAND_API_VERSION = 1;
@@ -91,6 +91,10 @@ export interface IslandHandleLike {
    *  (identifiers only; null: no image), taken by the report when the reader
    *  starts speaking (false: not one). */
   setSelection?: (selection: ViewerSelection | null) => boolean;
+  /** Optional in v1 (milestone 16, PR 1, 24 Dec): the line the reader has measured,
+   *  once it is finished, with its own image (null: none); false when the report
+   *  takes none. Told only while the app's `measurementUse` switch is on. */
+  setMeasurement?: (line: ViewerLine | null) => boolean;
 }
 
 export interface IslandModuleLike {
@@ -101,7 +105,13 @@ export interface IslandModuleLike {
 }
 
 export type IslandLoadResult =
-  | { ok: true; module: IslandModuleLike; build: string | null }
+  | {
+      ok: true;
+      module: IslandModuleLike;
+      build: string | null;
+      /** Milestone 16: the app's `measurementUse` switch, as the flags said it at the load. */
+      measurementUse?: boolean;
+    }
   | { ok: false; failure: IslandLoadFailure; detail?: string };
 
 interface FetchLike {
@@ -165,7 +175,8 @@ export async function loadIsland({
     return { ok: false, failure: 'ISLAND_VERSION_MISMATCH', detail: `${String(api)} v${String(version)}` };
   }
   const build = typeof m.ISLAND_BUILD === 'string' ? m.ISLAND_BUILD : null;
-  return { ok: true, module: m, build };
+  const measurementUse = (flags as { measurementUse?: unknown } | null)?.measurementUse === true;
+  return { ok: true, module: m, build, ...(measurementUse ? { measurementUse } : {}) };
 }
 
 /** The launch the route carries (the worklist's Read click, phase 2), when valid. */

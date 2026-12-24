@@ -39,6 +39,10 @@
  *     the worklist is told first (`workspaceNextCase`, so the case this
  *     window shows stays the worklist's to know), then the case opens as a
  *     worklist Read would here. The offer's Worklist is the relay after Sign.
+ *   - Milestone 16, PR 1 (24 Dec 2026; MEAS-01, U05): with the app's `measurementUse`
+ *     on, the line the reader has measured is told to the report once it is finished,
+ *     with its own image; the report asks for an image back (onOpenImage), and Return
+ *     puts the reader where they were (onReturnFromImage).
  *   - F58 (29 Oct 2026): Hold / Back. "Hold" (or "save place", Alt+H) keeps
  *     where the reader is: the images through viewerPlace.ts (the grid and each
  *     viewport's series and view), the report through the island's
@@ -121,7 +125,7 @@ import {
   reportReturnOf,
   type SeriesSeen,
 } from './placeModel';
-import type { HeldView, ViewerPlace } from './viewerPlace';
+import type { HeldView, OpenedImage, ViewerImage, ViewerPlace } from './viewerPlace';
 export { IMAGES_BOTTOM_VAR } from './readingStrip';
 
 /** Above the viewer's layout and its viewport overlays, below its dialogs and menus (z-50). */
@@ -265,6 +269,9 @@ export interface ReadingDockDeps {
   /** Milestone 25, PR 6 (F05): the viewer's own hotkeys as OHIF has them now (label and
    *  keys), told to the island for the report's sign-key clash refusal. */
   viewerHotkeys?: () => ReadonlyArray<{ label: string; keys: readonly string[] }>;
+  /** Milestone 16, PR 1: true while a tool is being used on the images (a line being
+   *  drawn, click then click included, or one of its ends moved): it is not finished. */
+  toolBusy?: () => boolean;
   /**
    * 21 Oct: after Logout. Signed out: the window closes, else the app's sign-in
    * page; not signed out (no answer): the app's own sign-out page, which asks.
@@ -302,6 +309,9 @@ export interface ReadingDock {
    *  (the active viewport, its image, the measurement selected): told to the
    *  island when it did, at most once a SELECTION_EVERY_MS. */
   selectionChanged: () => void;
+  /** Milestone 16, PR 1 (MEAS-01): a line may have been drawn, changed, picked or
+   *  deleted: told to the island once it is finished, while the app takes lines. */
+  lineChanged: () => void;
   /** The caret back to the report (after a viewer control). */
   focusReport: () => boolean;
   /** The viewer's gear menu: the report's settings and its quiet_workspace
@@ -374,6 +384,9 @@ const MODE_BY_COMMAND: Partial<Record<DockCommandId, WorkspaceMode>> = {
 /** Milestone 25, PR 6: the viewer's selection is told at most once this often
  *  (a stack scrolled tells on every image), and once more after the last change. */
 export const SELECTION_EVERY_MS = 100;
+/** Milestone 16, PR 1: a line is told this long after it changed, and looked at again
+ *  this often while the reader is still drawing it. */
+export const LINE_SETTLE_MS = 120;
 
 const COVER_LOADING = 'Opening the report…';
 const COVER_SWITCHING = 'Opening the report for this study…';
@@ -442,6 +455,23 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   let toldSelection: string | null = null;
   let selectionTimer: ReturnType<Window['setTimeout']> | null = null;
   let selectionPending = false;
+  // Milestone 16, PR 1: whether the app takes lines (its switch, at the load), the line
+  // last told, the timer that waits for it to be finished, and where the reader was
+  // before an image the report opened (one per case, apart from Hold's own place).
+  let linesOn = false;
+  let toldLine: string | null = null;
+  let lineTimer: ReturnType<Window['setTimeout']> | null = null;
+  let away: {
+    study: string;
+    view: HeldView | null;
+    mode: WorkspaceMode;
+    fallback: PaneRole | null;
+    shown: WorkspaceMode;
+  } | null = null;
+  // The image asked for last (a Return, or a newer ask, ends the one before it), and a
+  // return still settling, which would otherwise pull a newly opened image away.
+  let imageAsk = 0;
+  let returning: Promise<unknown> = Promise.resolve();
   // Milestone 25, PR 6 (F05): the dock's own keys, as the report's command list gives them.
   let dockKeys: Readonly<Record<DockCommandId, readonly string[]>> = DOCK_KEYS;
   let identityTold = 0;
@@ -1021,6 +1051,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         // F58: a held place belongs to the case it was held in.
         held = null;
         lastBack = null;
+        // Milestone 16: and the way back from an image to the case it was opened in.
+        away = null;
         islandCase = null;
         signed = false;
         notices = [];
@@ -1055,6 +1087,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     if (gone) {
       return;
     }
+    linesOn = result.ok === true && result.measurementUse === true;
     if (result.ok === false) {
       phase = 'failed';
       failure = result.failure;
@@ -1083,6 +1116,10 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         onLayout,
         // F58: a spoken "hold" or "back".
         onPlaceRequest,
+        // Milestone 16: the exact image a size in the report was measured on, and back.
+        ...(linesOn && deps.viewerPlace?.openImage
+          ? { onFindImage: findImage, onOpenImage: openImage, onReturnFromImage: returnFromImage }
+          : {}),
         // F72: only a window the worklist opened can offer the next case.
         ...(channel ? { onOpenCase: openCase, onBackToWorklist: backToWorklist } : {}),
       });
@@ -1130,6 +1167,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     tellViewerKeys();
     toldSelection = null;
     tellSelection();
+    toldLine = null;
+    lineChanged();
   };
 
   // ---- phase 2 (PR 4): what the viewer shows, for the island's identity gate -------------
@@ -1204,6 +1243,123 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         selectionChanged();
       }
     }, SELECTION_EVERY_MS);
+  };
+  // ---- milestone 16, PR 1: the line the reader has measured, and its image -------------------
+  /** MEAS-01: the one line selected, once it is finished, with its own image; told when it
+   *  changed. The report offers it beside a finding; nothing is written there until Use. */
+  function tellLine(): void {
+    if (!linesOn || !handle || gone || typeof handle.setMeasurement !== 'function') {
+      return;
+    }
+    let next: ReturnType<ViewerPlace['line']> = null;
+    try {
+      next = deps.viewerPlace?.line?.(routeStudy) ?? null;
+    } catch (_) {
+      next = null;
+    }
+    const key = next ? JSON.stringify(next) : 'none';
+    if (key === toldLine) {
+      return;
+    }
+    try {
+      if (handle.setMeasurement(next)) {
+        toldLine = key;
+      }
+    } catch (_) {
+      /* the island keeps the last line it took */
+    }
+  }
+  /** Waits for the line to be finished: a line can be drawn click then click, with no
+   *  button held between, so the tool says when it is done, not the pointer. */
+  function lineChanged(): void {
+    if (gone || !linesOn || lineTimer !== null) {
+      return;
+    }
+    lineTimer = win.setTimeout(() => {
+      lineTimer = null;
+      let busy = false;
+      try {
+        busy = deps.toolBusy?.() === true;
+      } catch (_) {
+        busy = false;
+      }
+      if (busy) {
+        lineChanged();
+      } else {
+        tellLine();
+      }
+    }, LINE_SETTLE_MS);
+  }
+  /** The open case's image the report knows by its key (it keeps no UID across a reload). */
+  const findImage = (isImage: unknown): ViewerImage | null =>
+    gone || typeof isImage !== 'function'
+      ? null
+      : (deps.viewerPlace?.findImage?.(routeStudy, isImage as (sop: string) => boolean) ?? null);
+  /** U05: an image of the open case, brought on screen exactly. The place the reader was
+   *  before the first one is kept until they return or the case changes. */
+  const openImage = async (value: unknown): Promise<OpenedImage> => {
+    const image = (typeof value === 'object' && value !== null ? value : {}) as ViewerImage;
+    const study = routeStudy;
+    if (gone || !study || image.studyInstanceUid !== study || !deps.viewerPlace?.openImage) {
+      return 'gone';
+    }
+    const ask = ++imageAsk;
+    const wanted = () => ask === imageAsk && !gone && routeStudy === study;
+    await returning;
+    if (!wanted()) {
+      return 'failed';
+    }
+    if (away?.study !== study) {
+      let held: HeldView | null = null;
+      try {
+        held = deps.viewerPlace.capture();
+      } catch (_) {
+        held = null;
+      }
+      away = { study, view: held, mode: requested, fallback, shown: requested };
+    }
+    // The report covers the images: they come up beside it where both fit, else in its place.
+    for (const mode of ['both', 'images'] as const) {
+      if (view?.mode === 'report' && setMode(mode, 'system')) {
+        away.shown = mode;
+      }
+    }
+    // (Images is refused until the report's microphone state is known: said, not opened out of sight.)
+    const opened =
+      view?.mode === 'report' ? 'failed' : await deps.viewerPlace.openImage(image, wanted);
+    if (opened !== 'shown' && wanted()) {
+      void returnFromImage();
+    }
+    return opened;
+  };
+  /** Back to where the reader was: the images, and the report alone if it was. A mode the
+   *  reader chose since stays. False when there is no way back in the open case. */
+  const returnFromImage = async (): Promise<boolean> => {
+    const at = away;
+    away = null;
+    imageAsk++;
+    if (gone || !at || at.study !== routeStudy) {
+      return false;
+    }
+    // The panes first, the images behind them. (Shown the images in the report's place, the
+    // reader came back to the report by its mode: that is not another arrangement.)
+    const cameBack = at.shown === 'images' && requested === 'report';
+    if (at.shown !== at.mode && (requested === at.shown || cameBack)) {
+      fallback = at.fallback;
+      setMode(at.mode, 'system');
+    }
+    const back = async () => {
+      if (at.view && deps.viewerPlace) {
+        try {
+          await deps.viewerPlace.restore(at.view);
+        } catch (_) {
+          /* the images stay */
+        }
+      }
+    };
+    returning = back();
+    await returning;
+    return true;
   };
   /** F05: the viewer's own hotkeys, so the report refuses a sign key one of them has. */
   function tellViewerKeys(): void {
@@ -2101,6 +2257,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       tellIdentity();
       // Milestone 25, PR 6: today's study changed, so what is a prior did too.
       tellSelection();
+      lineChanged();
       // The worklist's channel: this document now shows the new case's launch.
       advertise();
       return;
@@ -2152,6 +2309,10 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     if (selectionTimer !== null) {
       win.clearTimeout(selectionTimer);
       selectionTimer = null;
+    }
+    if (lineTimer !== null) {
+      win.clearTimeout(lineTimer);
+      lineTimer = null;
     }
     win.removeEventListener('resize', onResize);
     win.removeEventListener('keydown', onKeyDown, true);
@@ -2315,6 +2476,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     backToPlace,
     toggleDictation,
     selectionChanged,
+    lineChanged,
     focusReport,
     menuOptions,
     layoutNow,
