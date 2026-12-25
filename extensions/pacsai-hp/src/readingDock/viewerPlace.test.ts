@@ -222,6 +222,7 @@ describe("the reader's selection (milestone 25, PR 6)", () => {
       sopInstanceUid: '1.2.840.9.1.4.7',
       measurement: null,
       timepoint: 'current',
+      image: null,
     });
     f.state.activeViewportId = 'vp-b';
     f.measurements[1].isSelected = true;
@@ -231,6 +232,7 @@ describe("the reader's selection (milestone 25, PR 6)", () => {
       sopInstanceUid: '1.2.840.9.2.3.5',
       measurement: '5e1c-a2',
       timepoint: 'prior',
+      image: null,
     });
     expect(JSON.stringify(place.selection(ROUTE))).not.toContain('never told');
   });
@@ -245,6 +247,100 @@ describe("the reader's selection (milestone 25, PR 6)", () => {
     f.imageIds['vp-a'] = 'blob:not-dicom';
     expect(place.selection(ROUTE)?.sopInstanceUid).toBeNull();
     expect(createViewerPlace(() => null, window).selection(ROUTE)).toBeNull();
+  });
+
+  /**
+   * Milestone 16, PR 3 (F63): today's image on screen, for the finding the reader is saying,
+   * whichever viewport is active. 'ds-all' holds the images of two series, as the all-in-one does.
+   */
+  describe("today's image on screen (milestone 16, PR 3)", () => {
+    const S4 = '1.2.840.9.1.4';
+    const S5 = '1.2.840.9.1.5';
+    const instance = (series: string, n: number, over = {}) => ({
+      SOPInstanceUID: `${series}.${n}`,
+      InstanceNumber: n,
+      SeriesInstanceUID: series,
+      SeriesNumber: Number(series.split('.').pop()),
+      ...over,
+    });
+    const at = (series: string, n: number, frame = 1) =>
+      `wadors:https://pacs.example/dicom-web/studies/${ROUTE}/series/${series}/instances/${series}.${n}/frames/${frame}`;
+    const image = (series: string, n: number, frame = 1) => ({
+      studyInstanceUid: ROUTE,
+      seriesInstanceUid: series,
+      sopInstanceUid: `${series}.${n}`,
+      frame,
+      seriesNumber: Number(series.split('.').pop()),
+      instanceNumber: n,
+    });
+    /** vp-a: today's all-in-one. vp-b: the prior. vp-c: today's series 5 alone. */
+    function threePanes(own = {}) {
+      const f = fakeServices();
+      const sets: Record<string, Record<string, unknown>> = {
+        'ds-all': {
+          displaySetInstanceUID: 'ds-all',
+          StudyInstanceUID: ROUTE,
+          instances: [instance(S4, 7, own), instance(S5, 2, own)],
+        },
+        'ds-5': {
+          displaySetInstanceUID: 'ds-5',
+          StudyInstanceUID: ROUTE,
+          SeriesInstanceUID: S5,
+          SeriesNumber: 5,
+          images: [instance(S5, 2), instance(S5, 3)],
+        },
+      };
+      const before = f.services.displaySetService.getDisplaySetByUID;
+      f.services.displaySetService.getDisplaySetByUID = (uid: string) =>
+        (sets[uid] as never) ?? before(uid);
+      f.services.displaySetService.getActiveDisplaySets = () => Object.values(sets) as never;
+      f.state.viewports.set('vp-a', { viewportId: 'vp-a', displaySetInstanceUIDs: ['ds-all'] });
+      f.state.viewports.set('vp-c', { viewportId: 'vp-c', displaySetInstanceUIDs: ['ds-5'] });
+      f.imageIds['vp-a'] = at(S4, 7);
+      f.imageIds['vp-c'] = at(S5, 3, 4);
+      return { ...f, place: createViewerPlace(() => f.services as never, window) };
+    }
+
+    it('names its own series in the all-in-one, and the frame of a multi-frame image', () => {
+      const f = threePanes();
+      expect(f.place.selection(ROUTE)?.image).toEqual(image(S4, 7));
+      f.imageIds['vp-a'] = at(S5, 2);
+      expect(f.place.selection(ROUTE)?.image).toEqual(image(S5, 2));
+      f.state.activeViewportId = 'vp-c';
+      expect(f.place.selection(ROUTE)?.image).toEqual(image(S5, 3, 4));
+    });
+
+    it("with the prior's viewport active: the image in today's viewport, the one used last", () => {
+      const f = threePanes();
+      f.state.activeViewportId = 'vp-b';
+      expect(f.place.selection(ROUTE)).toMatchObject({ timepoint: 'prior', image: image(S4, 7) });
+      f.state.activeViewportId = 'vp-c';
+      f.place.selection(ROUTE);
+      f.state.activeViewportId = 'vp-b';
+      expect(f.place.selection(ROUTE)).toMatchObject({
+        timepoint: 'prior',
+        image: image(S5, 3, 4),
+      });
+      // that viewport hung with the prior too: today's other one
+      f.state.viewports.set('vp-c', { viewportId: 'vp-c', displaySetInstanceUIDs: ['ds-b'] });
+      expect(f.place.selection(ROUTE)?.image).toEqual(image(S4, 7));
+    });
+
+    it("none on a reformat, whatever stands beside it, and none where no viewport shows today's study", () => {
+      const f = threePanes();
+      f.imageIds['vp-a'] = undefined as never;
+      expect(f.place.selection(ROUTE)).toMatchObject({ timepoint: 'current', image: null });
+      f.state.activeViewportId = 'vp-b';
+      f.state.viewports.delete('vp-a');
+      f.state.viewports.delete('vp-c');
+      expect(f.place.selection(ROUTE)).toMatchObject({ timepoint: 'prior', image: null });
+    });
+
+    it('an image that does not name its series is found in the one that holds it', () => {
+      const f = threePanes({ SeriesInstanceUID: undefined, SeriesNumber: undefined });
+      f.imageIds['vp-a'] = at(S5, 2);
+      expect(f.place.selection(ROUTE)?.image).toEqual(image(S5, 2));
+    });
   });
 
   it("an image's SOP instance: the display set's own entry first, else the one its imageId names", () => {

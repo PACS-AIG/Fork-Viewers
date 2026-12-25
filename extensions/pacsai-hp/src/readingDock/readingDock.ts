@@ -453,6 +453,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   let toldIdentity: { study: string | null; user: string | null } | null = null;
   // Milestone 25, PR 6: the selection last told to the island, and the throttle's timer.
   let toldSelection: string | null = null;
+  /** Whether the images were parked (the report alone) when the selection was told last. */
+  let toldParked = false;
   let selectionTimer: ReturnType<Window['setTimeout']> | null = null;
   let selectionPending = false;
   // Milestone 16, PR 1: whether the app takes lines (its switch, at the load), the line
@@ -908,6 +910,10 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       notices = [];
     }
     publishParked(view.parked ? 'parked' : 'visible');
+    if (toldParked !== view.parked) {
+      toldParked = view.parked;
+      selectionChanged();
+    }
     notify();
   };
 
@@ -1214,6 +1220,10 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       next = deps.viewerPlace?.selection?.(routeStudy) ?? null;
     } catch (_) {
       next = null;
+    }
+    // Milestone 16, PR 3: with the report alone on screen no image is
+    if (next && view?.parked) {
+      next = { ...next, image: null };
     }
     const key = next ? JSON.stringify(next) : 'none';
     if (key === toldSelection) {

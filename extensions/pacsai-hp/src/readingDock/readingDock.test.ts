@@ -1347,6 +1347,23 @@ describe('milestone 25, PR 6: the selection and the keys', () => {
     expect(told[3]).toBeNull();
   });
 
+  it('with the report alone on screen no image is said to be on it, and they are again once they are back (milestone 16, PR 3)', async () => {
+    const isl = fakeIsland();
+    const told: Array<{ image?: unknown } | null> = [];
+    Object.assign(isl.handle, { setSelection: jest.fn((s: never) => (told.push(s), true)) });
+    const image = { sopInstanceUid: today.sopInstanceUid };
+    const { d } = withPlace(isl, { ...today, image } as Sel);
+    d.enter(A);
+    await flush();
+    expect(told.at(-1)?.image).toBe(image);
+    expect(d.setMode('report')).toBe(true);
+    jest.advanceTimersByTime(SELECTION_EVERY_MS);
+    expect(told.at(-1)).toEqual({ ...today, image: null });
+    d.setMode('both');
+    jest.advanceTimersByTime(SELECTION_EVERY_MS);
+    expect(told.at(-1)?.image).toBe(image);
+  });
+
   it('a selection the island refused is told again at the next change; an island without setSelection is told nothing', async () => {
     const isl = fakeIsland();
     let take = false;
