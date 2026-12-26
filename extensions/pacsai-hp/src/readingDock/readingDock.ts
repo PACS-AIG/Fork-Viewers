@@ -1274,6 +1274,9 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     try {
       if (handle.setMeasurement(next)) {
         toldLine = key;
+      } else if (next && handle.setMeasurement(null)) {
+        // An older report takes no line of the two-length tool: then it has none, not the one before.
+        toldLine = 'none';
       }
     } catch (_) {
       /* the island keeps the last line it took */
@@ -1282,6 +1285,12 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   /** Waits for the line to be finished: a line can be drawn click then click, with no
    *  button held between, so the tool says when it is done, not the pointer. */
   function lineChanged(): void {
+    try {
+      // At once, and before the report is up too: what a tool laid itself is known by being seen.
+      deps.viewerPlace?.seeLines?.();
+    } catch (_) {
+      /* then only its longest line is told */
+    }
     if (gone || !linesOn || lineTimer !== null) {
       return;
     }
