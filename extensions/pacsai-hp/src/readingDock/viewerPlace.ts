@@ -31,6 +31,12 @@
  * stops on the series' first image when the series was not on screen, and lines do
  * not outlive the case's opening, so the image is found by itself. `findImage`
  * finds it again for a report that kept only the image's key (after a reload).
+ *
+ * Rev 11 milestone 16, PR 3 (26 Dec 2026; F63): `selection` also names today's image on
+ * screen (`image`), with its own series and frame, for the finding the reader is saying.
+ * With the prior's viewport active, turning the wheel over it is enough, it is the one in
+ * today's viewport beside it. The all-in-one holds several series, so the image names its
+ * own; a reformat (sagittal, coronal) shows no one image, and names none.
  */
 import { placedByCode } from '../sync/placedByCode';
 import { seriesLabel, type SeriesSeen } from './placeModel';
@@ -83,6 +89,9 @@ interface InstanceLike {
   imageId?: unknown;
   SOPInstanceUID?: unknown;
   InstanceNumber?: unknown;
+  /** Milestone 16: its own series (the all-in-one display set holds the images of several). */
+  SeriesInstanceUID?: unknown;
+  SeriesNumber?: unknown;
   Modality?: unknown;
   PixelSpacing?: unknown;
   ImagerPixelSpacing?: unknown;
@@ -139,6 +148,9 @@ export interface ViewerSelection {
   measurement: string | null;
   /** The route's own study, or a prior of the same patient. */
   timepoint: 'current' | 'prior';
+  /** Milestone 16, PR 3 (F63): today's image on screen, whichever viewport is active; null:
+   *  none (a reformat, no image yet, no viewport showing today's study). */
+  image: ViewerImage | null;
 }
 
 /** Milestone 16 (MEAS-01, U05): one image of the archive, as the island names it. */
@@ -628,6 +640,47 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
   };
 
+  /** Milestone 16, PR 3 (F63): the viewport showing the route's study that the reader used last. */
+  let todays: string | null = null;
+  /** Today's image on screen (ViewerSelection.image): the active viewport's when it shows the
+   *  route's study, else the one in the viewport that did last, else in the first that does. */
+  const imageOnScreen = (
+    s: ViewerServices,
+    state: GridState,
+    activeId: string,
+    routeStudyInstanceUid: string
+  ): ViewerImage | null => {
+    const setOf = (id: string | null) =>
+      (state.viewports.get(id ?? '')?.displaySetInstanceUIDs ?? [])
+        .map(uid => s.displaySetService.getDisplaySetByUID(uid))
+        .find(d => d?.StudyInstanceUID === routeStudyInstanceUid);
+    const viewportId = [activeId, todays, ...state.viewports.keys()].find(id => !!setOf(id));
+    if (!viewportId) {
+      return null;
+    }
+    todays = viewportId;
+    const ds = setOf(viewportId);
+    let imageId: unknown = null;
+    try {
+      imageId = csOf(s, viewportId)?.getCurrentImageId?.() ?? null;
+    } catch (_) {
+      imageId = null;
+    }
+    const sop = sopInstanceOf(imageId, instancesOf(ds));
+    const at = sop ? instancesOf(ds).find(i => i?.SOPInstanceUID === sop) : null;
+    if (!sop || !at) {
+      return null;
+    }
+    const frame = frameOf(String(imageId));
+    const series = uidOf(at.SeriesInstanceUID) ?? uidOf(ds?.SeriesInstanceUID);
+    if (series) {
+      const named = { SeriesNumber: at.SeriesNumber ?? ds?.SeriesNumber } as DisplaySetLike;
+      return imageOf(named, at, { study: routeStudyInstanceUid, series, sop, frame });
+    }
+    const own = findImage(routeStudyInstanceUid, uid => uid === sop);
+    return own && { ...own, frame };
+  };
+
   const selection = (routeStudyInstanceUid: string | null): ViewerSelection | null => {
     const s = services();
     if (!s || !routeStudyInstanceUid) {
@@ -670,6 +723,7 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
         sopInstanceUid: sopInstanceOf(imageId, ds.images),
         measurement,
         timepoint: study === routeStudyInstanceUid ? 'current' : 'prior',
+        image: imageOnScreen(s, state, id, routeStudyInstanceUid),
       };
     } catch (_) {
       return null;

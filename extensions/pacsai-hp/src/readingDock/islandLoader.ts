@@ -89,7 +89,8 @@ export interface IslandHandleLike {
   setViewerKeys?: (keys: ReadonlyArray<{ label: string; keys: readonly string[] }>) => boolean;
   /** Optional in v1 (milestone 25, PR 6, 15 Nov): what the reader is looking at
    *  (identifiers only; null: no image), taken by the report when the reader
-   *  starts speaking (false: not one). */
+   *  starts speaking (false: not one). Milestone 16, PR 3 (26 Dec): with today's image on
+   *  screen, for the finding being said; a report from before leaves it. */
   setSelection?: (selection: ViewerSelection | null) => boolean;
   /** Optional in v1 (milestone 16, PR 1, 24 Dec): the line the reader has measured,
    *  once it is finished, with its own image (null: none); false when the report
