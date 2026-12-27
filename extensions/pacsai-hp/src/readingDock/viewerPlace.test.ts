@@ -15,6 +15,13 @@ import {
   type ViewerImage,
 } from './viewerPlace';
 
+/**
+ * Rev 11 milestone 25, PR 6 (F61's selection message, F87): what the reader is
+ * looking at, for the report: the active viewport's study, series and image,
+ * the measurement selected, today's study or a prior. Identifiers only.
+ */
+import { sopInstanceOf } from './viewerPlace';
+
 type View = {
   idx: number;
   zoom: number;
@@ -149,13 +156,6 @@ describe('F58: putting the held view back (zoom and pan, milestone 7)', () => {
     expect(f.view.zoom).toBe(2.0);
   });
 });
-
-/**
- * Rev 11 milestone 25, PR 6 (F61's selection message, F87): what the reader is
- * looking at, for the report: the active viewport's study, series and image,
- * the measurement selected, today's study or a prior. Identifiers only.
- */
-import { sopInstanceOf } from './viewerPlace';
 
 describe("the reader's selection (milestone 25, PR 6)", () => {
   const ROUTE = '1.2.840.9.1';
@@ -515,6 +515,7 @@ describe('a measured line and its image (milestone 16, PR 1)', () => {
       id: 'line-1',
       tool: 'Length',
       value: 45.108,
+      across: null,
       unit: 'mm',
       spacing: 'image',
       modality: 'CT',
@@ -547,7 +548,7 @@ describe('a measured line and its image (milestone 16, PR 1)', () => {
     f.measure(f.sets[0], 2);
     f.lines[0].isSelected = true;
     expect(f.place.line(ROUTE)).toBeNull();
-    f.measure(f.sets[0], 2, { toolName: 'Bidirectional' });
+    f.measure(f.sets[0], 2, { toolName: 'EllipticalROI' });
     expect(f.place.line(ROUTE)).toBeNull();
     f.measure(f.sets[0], 2, { data: {} });
     expect(f.place.line(ROUTE)).toBeNull();
@@ -556,6 +557,240 @@ describe('a measured line and its image (milestone 16, PR 1)', () => {
       sopInstanceUid: null,
       instanceNumber: null,
     });
+  });
+
+  // ---- two lengths of one finding (27 Dec 2026) --------------------------------------------
+  type Point = [number, number];
+  /** Points of an image, in mm on an oblique plane. */
+  const ends = (...points: Point[]) =>
+    points.map(([x, y]) => [x * 0.8 - y * 0.6, x * 0.6 + y * 0.8, 10 + x * 0]);
+  const apart = ([a, b]: Point[]) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const drawn = (...line: [Point, Point]) => ({
+    points: ends(...line),
+    data: { 'imageId:x': { length: apart(line), unit: 'mm' } },
+  });
+  const LONG: [Point, Point] = [
+    [0, 0],
+    [40, 0],
+  ];
+  const SHORT: [Point, Point] = [
+    [22, -9],
+    [20, 9],
+  ];
+  const pick = (f: ReturnType<typeof viewer>, uid: string) =>
+    f.lines.forEach(l => (l.isSelected = l.uid === uid));
+
+  it('two lines across each other on one image are one size, whichever of them is picked', () => {
+    const f = viewer();
+    f.measure(f.sets[0], 5, drawn(...LONG));
+    expect(f.place.line(ROUTE)).toMatchObject({ id: 'line-1', value: 40, across: null });
+    f.measure(f.sets[0], 5, drawn(...SHORT));
+    expect(f.place.line(ROUTE)).toMatchObject({
+      id: 'line-2',
+      tool: 'Length',
+      value: apart(SHORT),
+      across: { id: 'line-1', value: 40 },
+    });
+    pick(f, 'line-1');
+    expect(f.place.line(ROUTE)).toMatchObject({
+      value: 40,
+      across: { id: 'line-2', value: apart(SHORT) },
+    });
+  });
+
+  /** A line across the 40 mm one at `x`, `up` and `down` of it, leaning by `lean`. */
+  const at = (x: number, up: number, down: number, lean = 0): [Point, Point] => [
+    [x + lean, -up],
+    [x - lean, down],
+  ];
+  it.each<[string, [Point, Point], Record<string, unknown>, boolean]>([
+    ['off its middle and leaning', at(6, 9, 9, 2.5), {}, true],
+    ['well off its own middle', at(20, 3, 15), {}, true],
+    ['just over a fifth as long', at(20, 4.1, 4.1), {}, true],
+    ['under a fifth as long: inside an organ, say', at(20, 3.9, 3.9), {}, false],
+    ['more than five times as long', at(20, 101, 101), {}, false],
+    ['near its end: beside it, say', at(3, 9, 9), {}, false],
+    ['met near its own end', at(20, 1, 17), {}, false],
+    ['the same length measured again', at(20, 1, 1, 21), {}, false],
+    ['the same again, leaning 45 degrees', at(20, 14, 14, 14), {}, false],
+    ['beside it, not touching', at(60, 9, 9), {}, false],
+    ['ending short of it', at(20, -2, 20), {}, false],
+    ['on another image', SHORT, { SOPInstanceUID: `${ROUTE}.1.4` }, false],
+    ['on another frame of that image', SHORT, { frameNumber: 2 }, false],
+    ['a hidden one', SHORT, { isVisible: false }, false],
+    ['with another unit', SHORT, { data: { x: { length: 18, unit: 'px' } } }, false],
+    ['not measured yet', SHORT, { data: {} }, false],
+    ['of another tool', SHORT, { toolName: 'ArrowAnnotate' }, false],
+    ['no line yet: both its ends at one point', at(20, 0, 0), {}, false],
+  ])('a line %s', (_, line, over, across) => {
+    const f = viewer();
+    f.measure(f.sets[0], 5, { ...drawn(...line), ...over });
+    f.measure(f.sets[0], 5, drawn(...LONG));
+    expect(f.place.line(ROUTE)!.across).toEqual(
+      across ? { id: 'line-1', value: apart(line) } : null
+    );
+  });
+
+  it('of several across it, the newest; one with no image has none', () => {
+    const f = viewer();
+    f.measure(f.sets[0], 5, drawn([10, -9], [10, 9]));
+    f.measure(f.sets[0], 5, drawn(...SHORT));
+    f.measure(f.sets[0], 5, drawn(...LONG));
+    expect(f.place.line(ROUTE)!.across!.id).toBe('line-2');
+    f.lines.forEach(l => (l.SOPInstanceUID = undefined));
+    expect(f.place.line(ROUTE)!.across).toBeNull();
+  });
+
+  /** The two-length tool as it measures: `length` the larger of its two lines, `width` the smaller. */
+  const both = (long: [Point, Point], short: [Point, Point]) => {
+    const mm = [apart(long), apart(short)].sort((a, b) => b - a);
+    return {
+      toolName: 'Bidirectional',
+      points: ends(...long, ...short),
+      data: { 'imageId:x': { length: mm[0], width: mm[1], unit: 'mm' } },
+    };
+  };
+  /** The line it lays itself: across the middle, two thirds as long. */
+  const LAID: [Point, Point] = [
+    [20, -40 / 3],
+    [20, 40 / 3],
+  ];
+
+  it('the two-length tool: the line it laid itself is never told, both are once the reader has set it', () => {
+    const f = viewer();
+    const m = f.measure(
+      f.sets[0],
+      5,
+      both(
+        [
+          [0, 0],
+          [0, 0],
+        ],
+        [
+          [0, 0],
+          [0, 0],
+        ]
+      )
+    );
+    const told = (long: [Point, Point], short: [Point, Point]) => {
+      Object.assign(m, both(long, short));
+      f.place.seeLines();
+      const { value, across } = f.place.line(ROUTE)!;
+      return [value, across && across.value].map(mm => mm && Math.round(mm * 10) / 10);
+    };
+    // begun (a hair long, its shape not yet exact), being drawn, then drawn
+    for (const mm of [0.05, 0.06, 0.08]) {
+      told(
+        [
+          [0, 0],
+          [mm, 0],
+        ],
+        [
+          [mm / 2, -mm / 3],
+          [mm / 2, mm / 3 + 0.002],
+        ]
+      );
+    }
+    expect(
+      told(
+        [
+          [0, 0],
+          [30, 0],
+        ],
+        [
+          [15, -10],
+          [15, 10],
+        ]
+      )
+    ).toEqual([30, null]);
+    expect(told(LONG, LAID)).toEqual([40, null]);
+    // the long line's end moved, then the whole: the laid line comes along, as long as it was
+    expect(
+      told(
+        [
+          [0, 0],
+          [55, 0],
+        ],
+        LAID
+      )
+    ).toEqual([55, null]);
+    expect(
+      told(
+        [
+          [5, 9],
+          [60, 9],
+        ],
+        [
+          [25, 9 - 40 / 3],
+          [25, 9 + 40 / 3],
+        ]
+      )
+    ).toEqual([55, null]);
+    // the long line drawn back until the tool's own is the longer: the reader's is the other
+    expect(
+      told(LAID, [
+        [0, 0],
+        [25, 0],
+      ])
+    ).toEqual([25, null]);
+    // one end of the short line moved, then the other
+    expect(
+      told(LONG, [
+        [20, -40 / 3],
+        [20, 9],
+      ])
+    ).toEqual([40, 22.3]);
+    expect(
+      told(LONG, [
+        [20, -8],
+        [20, 9],
+      ])
+    ).toEqual([40, 17]);
+    expect(f.place.line(ROUTE)).toMatchObject({
+      tool: 'Bidirectional',
+      across: { id: 'line-1', value: 17 },
+    });
+    // set longer than the first: they change places
+    expect(
+      told(
+        [
+          [20, -30],
+          [20, 30],
+        ],
+        LONG
+      )
+    ).toEqual([60, 40]);
+    // and undone
+    expect(told(LONG, LAID)).toEqual([40, null]);
+  });
+
+  it('the two-length tool first seen when it was drawn: its longest until the other line is moved', () => {
+    const f = viewer();
+    const m = f.measure(f.sets[0], 5, both(LONG, SHORT));
+    const told = () => f.place.line(ROUTE);
+    // not learnt yet
+    expect(told()).toMatchObject({ value: 40, across: null });
+    f.place.seeLines();
+    expect(told()).toMatchObject({ value: 40, across: null });
+    const wider: [Point, Point] = [
+      [0, 0],
+      [44, 0],
+    ];
+    Object.assign(m, both(wider, SHORT));
+    f.place.seeLines();
+    expect(told()).toMatchObject({ value: 44, across: null });
+    Object.assign(m, both(wider, LAID));
+    f.place.seeLines();
+    expect(told()).toMatchObject({ value: 44, across: { id: 'line-1', value: apart(LAID) } });
+    // gone, then one with its id: learnt anew
+    f.lines.splice(0, 1);
+    f.place.seeLines();
+    f.lines.push(m);
+    f.place.seeLines();
+    expect(told()!.across).toBeNull();
+    // an ordinary line across it is another finding's, or none: the tool has its own
+    f.measure(f.sets[0], 5, drawn(...SHORT));
+    expect(f.place.line(ROUTE)!.across).toBeNull();
   });
 
   it("says where the image's scale comes from", () => {

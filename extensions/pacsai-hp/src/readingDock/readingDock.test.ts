@@ -1475,6 +1475,7 @@ describe('milestone 16, PR 1: a measured line, its image and the way back', () =
       series: () => [],
       selection: () => null,
       line: jest.fn(() => at.line),
+      seeLines: jest.fn(),
       findImage: jest.fn((_: string, is: (sop: string) => boolean) =>
         is(`${A}.4.5`) ? line.image : null
       ),
@@ -1564,6 +1565,49 @@ describe('milestone 16, PR 1: a measured line, its image and the way back', () =
     f.d.lineChanged();
     settled();
     expect(f.told).toEqual([line]);
+  });
+
+  it('a line an older report does not take leaves it none, not the one told before', async () => {
+    const f = setUp();
+    const older = f.isl.handle as unknown as { setMeasurement: jest.Mock };
+    older.setMeasurement.mockImplementation((l: { tool?: string } | null) => {
+      const takes = !l || l.tool === 'Length';
+      if (takes) {
+        f.told.push(l);
+      }
+      return takes;
+    });
+    f.d.enter(A);
+    await flush();
+    settled();
+    f.at.line = { ...line, id: 'two', tool: 'Bidirectional' };
+    f.d.lineChanged();
+    settled();
+    expect(f.told).toEqual([line, null]);
+    f.at.line = line;
+    f.d.lineChanged();
+    settled();
+    expect(f.told).toEqual([line, null, line]);
+  });
+
+  it('what a tool laid itself is learnt at every change, at once, before the report is up too', async () => {
+    const f = setUp();
+    f.d.lineChanged();
+    expect(f.viewerPlace.seeLines).toHaveBeenCalledTimes(1);
+    f.d.enter(A);
+    await flush();
+    settled();
+    const before = f.viewerPlace.seeLines.mock.calls.length;
+    f.d.lineChanged();
+    f.d.lineChanged();
+    expect(f.viewerPlace.seeLines).toHaveBeenCalledTimes(before + 2);
+    f.viewerPlace.seeLines.mockImplementation(() => {
+      throw new Error('no measurements');
+    });
+    f.at.line = { ...line, value: 47.2 };
+    f.d.lineChanged();
+    settled();
+    expect(f.told[f.told.length - 1]).toMatchObject({ value: 47.2 });
   });
 
   it('opens an image of the open case, keeping where the reader was once, and Return puts it back once', async () => {

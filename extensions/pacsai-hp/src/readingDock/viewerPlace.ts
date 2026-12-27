@@ -103,9 +103,16 @@ interface InstanceLike {
 interface MeasurementLike {
   uid?: unknown;
   isSelected?: unknown;
+  isVisible?: unknown;
   toolName?: unknown;
-  /** Per target (an image or a volume): a line's length and unit. */
-  data?: Record<string, { length?: unknown; unit?: unknown } | null | undefined> | null;
+  /** Where its ends lie, in the patient: a line's two, then those of the two-length tool's other line. */
+  points?: unknown;
+  /** Per target (an image or a volume): a line's length and unit; of the two-length tool the
+   *  larger of its two (`length`) and the smaller (`width`). */
+  data?: Record<
+    string,
+    { length?: unknown; width?: unknown; unit?: unknown } | null | undefined
+  > | null;
   referenceStudyUID?: unknown;
   referenceSeriesUID?: unknown;
   SOPInstanceUID?: unknown;
@@ -173,8 +180,13 @@ export interface ViewerImage {
 export interface ViewerLine {
   /** Its annotation's id. */
   id: string;
-  tool: 'Length';
+  tool: 'Length' | 'Bidirectional';
   value: number;
+  /**
+   * PR 5 (F111): the length across it, in the same unit, once the reader has measured both: another
+   * of their lines that crosses it on that image, or the two-length tool's other line. Null: none.
+   */
+  across: { id: string; value: number } | null;
   /** As the viewer labels it: "mm", "px", "cm US Region". */
   unit: string;
   /**
@@ -240,6 +252,39 @@ const vector = (v: unknown, n: number): number[] | null => {
     Array.isArray(v) || ArrayBuffer.isView(v) ? Array.from(v as ArrayLike<unknown>, Number) : [];
   return list.length >= n && list.slice(0, n).every(Number.isFinite) ? list.slice(0, n) : null;
 };
+type Ends = readonly [readonly number[], readonly number[]];
+/** The two ends of a line among a measurement's points (`from`: of its first line, or its second). */
+const endsOf = (m: MeasurementLike, from: 0 | 2 = 0): Ends | null => {
+  const points = Array.isArray(m.points) ? m.points : [];
+  const [a, b] = [vector(points[from], 3), vector(points[from + 1], 3)];
+  return a && b ? [a, b] : null;
+};
+const along = ([a, b]: Ends): number[] => b.map((x, i) => x - a[i]);
+const dot = (a: readonly number[], b: readonly number[]): number =>
+  a.reduce((sum, x, i) => sum + x * b[i], 0);
+/** The long and the short length of one finding cross at this angle or more (the same length
+ *  measured again lies along the first, at a smaller one), ... */
+const ACROSS_FROM_DEGREES = 60;
+/** ... away from the ends of both, by this share of each (two findings side by side only touch), ... */
+const FROM_ITS_ENDS = 0.1;
+/** ... and the short one is at least this share of the long, as in 97 % of the sizes readers sign
+ *  (a lesion inside an organ measured on the same image is often less). */
+const SHORTEST_SHARE = 0.2;
+/** Whether one line of an image lies across another, as a finding's short length across its long one. */
+function liesAcross(a: Ends, b: Ends): boolean {
+  const [u, w, r] = [along(a), along(b), along([b[0], a[0]])];
+  const [uu, uw, ww] = [dot(u, u), dot(u, w), dot(w, w)];
+  if (
+    Math.abs(uw) > Math.cos((ACROSS_FROM_DEGREES * Math.PI) / 180) * Math.sqrt(uu * ww) ||
+    Math.min(uu, ww) < SHORTEST_SHARE ** 2 * Math.max(uu, ww)
+  ) {
+    return false;
+  }
+  // where they meet, along each of them (0 at its first end, 1 at its second; nowhere for one of no length)
+  const d = uu * ww - uw * uw;
+  const at = [(uw * dot(w, r) - ww * dot(u, r)) / d, (uu * dot(w, r) - uw * dot(u, r)) / d];
+  return at.every(x => x >= FROM_ITS_ENDS && x <= 1 - FROM_ITS_ENDS);
+}
 /** The plane an image lies on: its normal and a point of it. */
 function planeOf(
   image: InstanceLike | null | undefined
@@ -282,6 +327,9 @@ export interface ViewerPlace {
   selection: (routeStudyInstanceUid: string | null) => ViewerSelection | null;
   /** Milestone 16: the one line selected, with its own image (null: none, several, or not a line). */
   line: (routeStudyInstanceUid: string | null) => ViewerLine | null;
+  /** Milestone 16, PR 5: to be called at every change of a measurement: it learns the lines the
+   *  two-length tool laid itself, which `line` never tells as measured. */
+  seeLines: () => void;
   /** Milestone 16: the route study's image `isImage` knows by its SOP instance UID, or null. */
   findImage: (
     routeStudyInstanceUid: string | null,
@@ -745,6 +793,102 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     instanceNumber: ids.sop ? wholeNumber(at?.InstanceNumber) : null,
   });
 
+  const measurements = (): MeasurementLike[] =>
+    (services()?.measurementService?.getMeasurements?.() ?? []).filter(
+      (m): m is MeasurementLike => !!m
+    );
+  const idOf = (m: MeasurementLike): string | null =>
+    typeof m.uid === 'string' && MEASUREMENT_ID.test(m.uid) ? m.uid : null;
+  /** What OHIF measured of it, once it has. */
+  const measuredOf = (m: MeasurementLike) => {
+    const t = Object.values(m.data ?? {}).find(
+      one => typeof one?.length === 'number' && Number.isFinite(one.length)
+    );
+    return t
+      ? {
+          length: t.length as number,
+          width: typeof t.width === 'number' && Number.isFinite(t.width) ? t.width : null,
+          unit: typeof t.unit === 'string' ? t.unit : '',
+        }
+      : null;
+  };
+
+  /**
+   * PR 5 (F111): the two-length tool lays its second line itself, across the middle of the first at
+   * two thirds of its length, and the image gives it a length nobody measured. It keeps that length
+   * until the reader moves one of its ends, whatever becomes of the first; so it is known by it.
+   * By the measurement's id: that length in mm, and whether the first line is drawn (from then on
+   * two lengths that happen to be so are the reader's). One first seen when it was drawn already
+   * counts as laid as it is then.
+   */
+  const laidByTool = new Map<string, { mm: number; drawn: boolean }>();
+  /** The tool's two lines, longest first, as their ends lie. */
+  const twoOf = (m: MeasurementLike): [number, number] | null => {
+    const ends = [endsOf(m), endsOf(m, 2)];
+    const [a, b] = ends.map(e => (e ? Math.sqrt(dot(along(e), along(e))) : 0));
+    return a > 0 && b > 0 ? [Math.max(a, b), Math.min(a, b)] : null;
+  };
+  const seeLines = (): void => {
+    const tools = measurements().filter(m => m.toolName === 'Bidirectional');
+    const ids = new Set(tools.map(idOf));
+    for (const id of [...laidByTool.keys()]) {
+      if (!ids.has(id)) {
+        laidByTool.delete(id);
+      }
+    }
+    for (const m of tools) {
+      const [id, two] = [idOf(m), twoOf(m)];
+      const laid = id ? laidByTool.get(id) : undefined;
+      if (!id || !two || laid?.drawn) {
+        continue;
+      }
+      const drawing = Math.abs(two[1] - (two[0] * 2) / 3) < 0.01;
+      if (drawing || !laid) {
+        laidByTool.set(id, { mm: two[1], drawn: false });
+      } else {
+        laid.drawn = true;
+      }
+    }
+  };
+  /** What the reader has measured with it: both lengths, or the only one of the two that is theirs. */
+  const measuredWithTool = (
+    m: MeasurementLike,
+    id: string,
+    { length, width }: { length: number; width: number | null }
+  ): Pick<ViewerLine, 'value' | 'across'> => {
+    const [two, laid] = [twoOf(m), laidByTool.get(id)];
+    const tools = two?.map(mm => !!laid && Math.abs(mm - laid.mm) < 0.02);
+    if (width === null || !tools || !laid || tools[1]) {
+      return { value: length, across: null };
+    }
+    return tools[0]
+      ? { value: width, across: null }
+      : { value: length, across: { id, value: width } };
+  };
+  /** The newest of the reader's other lines on that image that lies across this one. */
+  const lineAcross = (m: MeasurementLike, unit: string): ViewerLine['across'] => {
+    const ends = endsOf(m);
+    const frame = (o: MeasurementLike) => wholeNumber(o.frameNumber) || 1;
+    if (!ends || !uidOf(m.SOPInstanceUID)) {
+      return null;
+    }
+    const others = measurements().flatMap(o => {
+      const [id, theirs, measured] = [idOf(o), endsOf(o), measuredOf(o)];
+      return o.toolName === 'Length' &&
+        o.uid !== m.uid &&
+        o.isVisible !== false &&
+        o.SOPInstanceUID === m.SOPInstanceUID &&
+        frame(o) === frame(m) &&
+        id &&
+        theirs &&
+        measured?.unit === unit &&
+        liesAcross(ends, theirs)
+        ? [{ id, value: measured.length }]
+        : [];
+    });
+    return others[others.length - 1] ?? null;
+  };
+
   const line = (routeStudyInstanceUid: string | null): ViewerLine | null => {
     const s = services();
     if (!s || !routeStudyInstanceUid) {
@@ -752,22 +896,16 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
     try {
       // Several picked at once: which of them is meant is not ours to say.
-      const picked = (s.measurementService?.getMeasurements?.() ?? []).filter(
-        m => m?.isSelected === true
-      );
+      const picked = measurements().filter(m => m.isSelected === true);
       const m = picked.length === 1 ? picked[0] : null;
       const study = uidOf(m?.referenceStudyUID);
       const series = uidOf(m?.referenceSeriesUID);
-      if (!m || m.toolName !== 'Length' || !study || !series) {
+      const tool = m?.toolName;
+      if (!m || (tool !== 'Length' && tool !== 'Bidirectional') || !study || !series) {
         return null;
       }
-      if (typeof m.uid !== 'string' || !MEASUREMENT_ID.test(m.uid)) {
-        return null;
-      }
-      const measured = Object.values(m.data ?? {}).find(
-        t => typeof t?.length === 'number' && Number.isFinite(t.length)
-      );
-      if (!measured) {
+      const [id, measured] = [idOf(m), measuredOf(m)];
+      if (!id || !measured) {
         return null;
       }
       const ds = s.displaySetService.getDisplaySetByUID(String(m.displaySetInstanceUID ?? ''));
@@ -776,10 +914,12 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
       const at = sop ? all.find(i => i?.SOPInstanceUID === sop) : all[0];
       const modality = at?.Modality ?? ds?.Modality;
       return {
-        id: m.uid,
-        tool: 'Length',
-        value: measured.length as number,
-        unit: typeof measured.unit === 'string' ? measured.unit : '',
+        id,
+        tool,
+        ...(tool === 'Length'
+          ? { value: measured.length, across: lineAcross(m, measured.unit) }
+          : measuredWithTool(m, id, measured)),
+        unit: measured.unit,
         spacing: spacingOf(at),
         modality: typeof modality === 'string' && modality ? modality : null,
         image: imageOf(ds, at, { study, series, sop, frame: wholeNumber(m.frameNumber) || 1 }),
@@ -969,5 +1109,5 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
   };
 
-  return { capture, restore, series, selection, line, findImage, openImage };
+  return { capture, restore, series, selection, line, seeLines, findImage, openImage };
 }
