@@ -1,7 +1,7 @@
 /**
  * Rev 11 milestone 16 (F111, safe calipers): what the ruler says on an image is what the image's own
  * file says of its scale. The unit comes from Cornerstone's own rule, read from its files: an upgrade
- * that changes how a length is worked out has to fail here, and `sayWhereNoScale`
+ * that changes how a length is worked out has to fail here, and `sayScale`
  * (platform/core/src/classes/MetadataProvider.ts) be looked at again.
  */
 import { readFileSync } from 'fs';
@@ -104,6 +104,54 @@ describe('the ruler, where an image has no scale', () => {
   it('uses the library’s own word for it', () => {
     const { type } = metadataProvider.getTagFromInstance('calibrationModule', { SOPClassUID: CR });
     expect(type).toBe(CalibrationTypes.UNCALIBRATED);
+  });
+});
+
+describe('the ruler, in the scan area of an ultrasound that has a spacing of its own', () => {
+  const us = (spacing: unknown, across: number, down = across) => ({
+    SOPClassUID: US,
+    PixelSpacing: spacing,
+    SequenceOfUltrasoundRegions: [area(0, 0, 255, 255, across, down)],
+  });
+
+  it.each([
+    ['the same scale twice', us([0.2, 0.2], 0.02), '1.2 cm US Region'],
+    ['as text', us(['0.2', '0.2'], 0.02), '1.2 cm US Region'],
+    ['a spacing of 1 that means nothing', us([1, 1], 0.02), '1.2 cm US Region'],
+    ['two scales that differ: the scan area’s', us([0.5, 0.5], 0.02), '1.2 cm US Region'],
+    ['a fine one', us([0.05, 0.05], 0.005), '0.3 cm US Region'],
+  ])('reads the scan area’s cm: %s', (_what, instance: Instance, says) => {
+    expect(reads(instance)).toBe(says);
+  });
+
+  it('reads it where a pixel is wider than it is high', () => {
+    const wide = us([0.1, 0.2], 0.02, 0.01); // rows 0.1 mm apart, columns 0.2 mm
+    expect(reads(wide, [100, 100], [150, 100])).toBe('1 cm US Region');
+    expect(reads(wide, [100, 100], [100, 200])).toBe('1 cm US Region');
+    expect(reads(wide, [100, 100], [130, 180])).toBe('1 cm US Region'); // 0.6 across, 0.8 down
+  });
+
+  it('leaves an area that does not measure cm as its file has it', () => {
+    // a Doppler trace: seconds across, cm/s down; the Ultrasound Directional tool counts its pixels
+    const trace = {
+      ...area(0, 0, 255, 255, 0.004, 0.5),
+      PhysicalUnitsXDirection: 4,
+      PhysicalUnitsYDirection: 7,
+    };
+    const { sequenceOfUltrasoundRegions } = metadataProvider.getTagFromInstance(
+      'calibrationModule',
+      { SOPClassUID: US, PixelSpacing: [0.2, 0.2], SequenceOfUltrasoundRegions: [trace] }
+    );
+    expect(sequenceOfUltrasoundRegions).toMatchObject([
+      { physicalDeltaX: 0.004, physicalDeltaY: 0.5 },
+    ]);
+  });
+
+  it('leaves the image’s own record of it alone, however often it is asked', () => {
+    const instance = us([0.2, 0.2], 0.02);
+    reads(instance);
+    expect(reads(instance)).toBe('1.2 cm US Region');
+    expect(instance).toEqual(us([0.2, 0.2], 0.02));
   });
 });
 

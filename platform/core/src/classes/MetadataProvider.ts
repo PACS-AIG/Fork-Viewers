@@ -413,7 +413,7 @@ class MetadataProvider {
             };
           }),
         };
-        sayWhereNoScale(metadata, instance);
+        sayScale(metadata, instance);
         break;
 
       /**
@@ -513,6 +513,8 @@ export default metadataProvider;
 
 /** Cornerstone's own word for an image without a scale (CalibrationTypes.UNCALIBRATED): "px". */
 const UNCALIBRATED = 'Uncalibrated';
+/** DICOM's number for cm among a region's units. */
+const CM = 3;
 /** The whole of an ultrasound image, as DICOM says "none" of a region's data type and units. */
 const REGION_WITHOUT_SCALE = {
   regionDataType: 0,
@@ -524,21 +526,33 @@ const REGION_WITHOUT_SCALE = {
   regionLocationMaxY1: Infinity,
 };
 /**
- * PACS-AI, Rev 11 milestone 16 (F111, safe calipers). Tells the measuring tools where an image has
- * no scale. Without it Cornerstone (2.17) takes 1 mm for the missing distance between two pixels and
- * from then on cannot tell that 1 from a real one (StackViewport `_getImagePlaneModule`, then
- * `calibrateIfNecessary`): a line of 60 pixels on such a radiograph read "60.0 mm". Now "60.0 px",
- * until the reader calibrates the image (the Calibration tool goes over this).
+ * PACS-AI, Rev 11 milestone 16 (F111, safe calipers). Tells the measuring tools what they cannot
+ * work out of an image's scale. The spacing here is the one the image is laid out with, so the two
+ * cannot disagree. Both are for Cornerstone 2.17: an upgrade that works them out itself fails
+ * pacsai-hp's imageScale.test.ts.
  *
- * An ultrasound's scan areas bring their own scale; a line that is not inside one of them had the
- * same false mm. The spacing is the one the image is laid out with, so the two cannot disagree.
+ * No scale: Cornerstone takes 1 mm for the missing distance between two pixels and from then on
+ * cannot tell that 1 from a real one (StackViewport `_getImagePlaneModule`, then
+ * `calibrateIfNecessary`): a line of 60 pixels on such a radiograph read "60.0 mm". Now "60.0 px",
+ * until the reader calibrates the image (the Calibration tool goes over this). An ultrasound's scan
+ * areas bring their own scale; a line that is not inside one of them had the same false mm.
+ *
+ * Two scales: a scan area gives its cm per pixel, but the tools multiply it by the length laid out,
+ * which is in pixels only while the ultrasound has no spacing of its own. With one of 0.2 mm, 1 cm
+ * read "0.200 cm". So the area's cm is given per mm laid out.
  */
-function sayWhereNoScale(calibration, instance) {
-  if (WADO_IMAGE_LOADER.imagePlaneModule(instance).rowPixelSpacing > 0) {
-    return;
-  }
-  if (calibration.sequenceOfUltrasoundRegions) {
-    calibration.sequenceOfUltrasoundRegions.push(REGION_WITHOUT_SCALE);
+function sayScale(calibration, instance) {
+  const { rowPixelSpacing, columnPixelSpacing } = WADO_IMAGE_LOADER.imagePlaneModule(instance);
+  const areas = calibration.sequenceOfUltrasoundRegions;
+  if (rowPixelSpacing > 0) {
+    areas?.forEach(area => {
+      if (area.physicalUnitsXDirection === CM && area.physicalUnitsYDirection === CM) {
+        area.physicalDeltaX /= columnPixelSpacing;
+        area.physicalDeltaY /= rowPixelSpacing;
+      }
+    });
+  } else if (areas) {
+    areas.push(REGION_WITHOUT_SCALE);
   } else {
     calibration.type = UNCALIBRATED;
   }
