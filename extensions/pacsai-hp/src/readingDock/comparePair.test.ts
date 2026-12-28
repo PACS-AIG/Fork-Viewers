@@ -329,10 +329,10 @@ describe('the two panes', () => {
     const f = fakeViewer(ALL, OPEN);
     await f.show({ finding: f.image(axial, 30) });
     [f.views.get(TODAY)!.index, f.views.get(PRIOR)!.index] = [40, 31];
-    await f.show({ onScreen: f.image(axial, 40) });
+    expect(await f.show({ onScreen: f.image(axial, 40) })).toMatchObject({ still: true });
     expect([f.at(TODAY)?.[1], f.at(PRIOR)?.[1]]).toEqual([40, 31]);
     // (its words come later with the image that report's record names: the prior's pane was not rolled since)
-    expect(f.pair.toNamed(f.image(priorAxial, 21))).toMatchObject({ exact: true });
+    expect(f.pair.toNamed(f.image(priorAxial, 21))).toMatchObject({ exact: true, still: false });
   });
 
   it('is put up anew after a Return, whatever the grid still tells of the panes that went', async () => {
@@ -453,7 +453,10 @@ describe('the level, as far as the images tell it', () => {
     expect((await g.show({ finding: g.image(lateral, 0) })).reach).toBe('unknown');
   });
   it('is not told where a series does not go one way: a dynamic’s passes, a planning picture before it', async () => {
-    const odd = [series(P, 1, { n: 60, passes: 4 }), series(P, 1, { n: 60, stray: true })];
+    const odd = [
+      ...[2, 3, 4, 5].map(passes => series(P, 1, { n: 60, passes })),
+      series(P, 1, { n: 60, stray: true }),
+    ];
     await inTurn(odd, async theirs => {
       const f = fakeViewer([axial, theirs], OPEN);
       expect((await f.show({ finding: f.image(axial, 30) })).reach).toBe('unknown');

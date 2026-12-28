@@ -225,6 +225,8 @@ export interface PairShown {
   reach: 'same' | 'other-part' | 'other-side' | 'other-range' | 'unknown';
   /** Not all of that exam's series have come: what it does not have is not known. */
   partial?: boolean;
+  /** Neither pane was moved for this finding: the two were up already, and no image is known for it. */
+  still?: boolean;
 }
 
 const KINDS: Readonly<Record<string, string>> = {
@@ -247,6 +249,9 @@ const REACHES: Readonly<Record<PairShown['reach'], string>> = {
   'other-range': 'That scan covers another range.',
   unknown: 'Nothing in the images tells the level.',
 };
+
+const ROLL_IT = 'Roll the prior to line it up.';
+const STILL = 'Both stay where you have them: no image is known for this finding. Roll them to it.';
 
 /** Why the images above a prior's words are not (yet) that exam's; null: they are. */
 export const notYetWord = (shown: PairShown | null): string | null =>
@@ -287,10 +292,8 @@ export function placeLine(shown: PairShown | null, strayed = false): string {
     today.kind && prior.kind && today.kind !== prior.kind
       ? `${none(`${plane}${kindOf(today)}`)}: this one is ${kindOf(prior)}.`
       : '';
-  return [
-    kind,
-    ...(prior.images > 1 ? [REACHES[shown.reach], 'Roll the prior to line it up.'] : []),
-  ]
-    .filter(Boolean)
-    .join(' ');
+  // (a single picture has no level, and nothing to roll)
+  const rolls = prior.images > 1 || (!!shown.still && today.images > 1);
+  const level = !rolls ? '' : shown.still ? STILL : `${REACHES[shown.reach]} ${ROLL_IT}`;
+  return [kind, level].filter(Boolean).join(' ');
 }

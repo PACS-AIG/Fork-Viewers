@@ -183,16 +183,21 @@ export function createComparePair(
    *  go one way (the same levels again and again, a planning picture among them). */
   const courseOf = (d: DisplaySetLike): number[] | null => {
     const all = instancesOf(d);
-    const [end, half] = [all.length - 1, all.length >> 1];
-    const [from, mid, to] = [0, half, end].map(i => planeOf(all[i]));
-    if (end < 1 || !from || !mid || !to) {
+    const end = all.length - 1;
+    const from = planeOf(all[0]);
+    if (end < 1 || !from) {
       return null;
     }
-    const along = (at: typeof from) =>
-      from.normal.reduce((n, x, i) => n + x * (at.point[i] - from.point[i]), 0);
-    const far = along(to);
-    const onItsWay = Math.abs(along(mid) / far - half / end) < 0.25;
-    return onItsWay ? from.normal.map(x => x * far) : null;
+    const along = (i: number): number => {
+      const at = planeOf(all[i]);
+      return at ? from.normal.reduce((n, x, k) => n + x * (at.point[k] - from.point[k]), 0) : NaN;
+    };
+    const far = along(end);
+    // (looked at in up to 17 places of it)
+    const steps = Math.min(end, 16);
+    const looks = Array.from({ length: steps + 1 }, (_, k) => Math.round((k * end) / steps));
+    const goesOneWay = looks.every(i => Math.abs(along(i) / far - i / end) < 0.25);
+    return goesOneWay ? from.normal.map(x => x * far) : null;
   };
   /** Whether two series are numbered from opposite ends. */
   const opposite = (a: number[], b: number[]) =>
@@ -364,6 +369,7 @@ export function createComparePair(
         going.set(PRIOR, { d: prior, index });
       }
       const pane = going.has(PRIOR) ? null : csOf(s, PRIOR);
+      shown.still = !going.size;
       last = { shown, prior, index: (pane && sliceOf(pane)) ?? index };
       let hung = false;
       while (turn.wanted() && going.size) {
@@ -509,7 +515,7 @@ export function createComparePair(
       return null;
     }
     goTo(cs, last.prior, index);
-    last = { ...last, index, shown: { ...last.shown, exact: true } };
+    last = { ...last, index, shown: { ...last.shown, exact: true, still: false } };
     return last.shown;
   };
 

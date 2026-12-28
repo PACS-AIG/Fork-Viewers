@@ -182,6 +182,7 @@ describe('what is said of the images', () => {
       partPlane: placeLine(shown({ prior: ct({ plane: 'coronal' }), partial: true })),
       partKind: placeLine(shown({ prior: ct({ kind: 'bone' }), partial: true })),
       untold: placeLine(shown({ reach: 'unknown' })),
+      still: placeLine(shown({ still: true })),
       strayed: placeLine(shown({ exact: true }), true),
       modality: placeLine(shown({ prior: ct({ modality: 'MR' }) })),
       none: placeLine(shown({ state: 'none', today: null, prior: null })),
@@ -201,6 +202,7 @@ describe('what is said of the images', () => {
       partKind:
         'No axial soft-tissue series of that exam has come: this one is bone. Opened at about the same level. Roll the prior to line it up.',
       untold: 'Nothing in the images tells the level. Roll the prior to line it up.',
+      still: 'Both stay where you have them: no image is known for this finding. Roll them to it.',
       strayed: 'One of the two panes shows another exam now. Return, or compare again.',
       modality: 'That exam has no CT series: this is its MR.',
       none: 'That exam has no images here to compare.',
@@ -226,6 +228,7 @@ describe('what is said of the images', () => {
       images: 1,
     };
     expect(placeLine(shown({ today: film, prior: film }))).toBe('');
+    expect(placeLine(shown({ today: film, prior: film, still: true }))).toBe('');
     expect(placeLine(shown({ today: film, prior: { ...film, kind: 'LATERAL' } }))).toBe(
       'That exam has no PA series: this one is LATERAL.'
     );
