@@ -6,7 +6,7 @@
  * views are kept under names of their own, so the reader's come back as they were (viewerPlace.restore).
  */
 import { isNonImageDisplaySet, isReadableSeries } from '../allinone/buildAllInOneDisplaySet';
-import { baseRegion, getBodyPart, getModalityFamily } from '../priors/metadata';
+import { getBodyPart, getModalityFamily, ofOtherParts } from '../priors/metadata';
 import type { StudyLike } from '../priors/types';
 import { getImageKernel } from '../utils/getImageKernel';
 import { getImagePlane } from '../utils/getImagePlane';
@@ -15,6 +15,7 @@ import {
   asLikeAsCanBe,
   COMPARE_PANES,
   likest,
+  otherSide,
   SAME_REACH,
   weightingOf,
   type PairShown,
@@ -32,28 +33,38 @@ import {
 } from './viewerPlace';
 
 const [TODAY, PRIOR] = COMPARE_PANES;
+const SIDES = [/(?<![a-z])(?:left|lt)(?![a-z])/i, /(?<![a-z])(?:right|rt)(?![a-z])/i];
 
+/** What the pair is asked for. The images are asked again as it goes up: the prior may take its time, the reader rolls
+ *  meanwhile, and that report's words come. */
 export interface PairAsk {
-  /** The case's study, and the image of it to open on: the first of these that is here. */
+  /** The case's study; the image of it the finding goes with, and the one the reader is on. */
   study: string;
-  today: ReadonlyArray<ViewerImage | null>;
+  finding: () => ViewerImage | null;
+  onScreen: () => ViewerImage | null;
   priorStudy: string;
   /** The image its report's record names for the words, where it names one. */
-  prior: ViewerImage | null;
+  named: () => ViewerImage | null;
+}
+/** What it is asked while it goes up. */
+export interface PairTurn {
+  /** Whether it is still wanted. */
+  wanted: () => boolean;
+  /** Whether the panes may change now: a measurement half drawn is finished first. (Its pane gone from under it, the
+   *  tool would never let go, and the mouse would do nothing until the page was loaded again.) */
+  free: () => boolean;
+  /** Just before it goes up. True where the panes on screen are a pair's: they may stay. */
+  onHang: () => boolean;
 }
 
 export interface ComparePair {
-  /** Puts the two up; stops as soon as `stillWanted` says no. `onHang`, just before: whether that exam had to be
-   *  waited for, and the reader may have gone on meanwhile. */
-  show: (
-    ask: PairAsk,
-    stillWanted: () => boolean,
-    onHang: (waited: boolean) => void
-  ) => Promise<PairShown>;
+  /** Puts the two up; stops as soon as it is not wanted any more. */
+  show: (ask: PairAsk, turn: PairTurn) => Promise<PairShown>;
   /** Whether either of its panes is on screen (one of them made large, too). */
   onScreen: () => boolean;
-  /** Whether one of them shows another exam than it was hung with (the reader has put another series there). */
-  strayed: () => boolean;
+  /** Whether one of them shows another exam than these two, today's and the prior's (the reader has put another series
+   *  there). */
+  strayed: (exams: readonly [string, string]) => boolean;
   /** The prior's pane to the image its record names, the words having come after the pictures: not once the
    *  reader has rolled it. Null: left as it is. */
   toNamed: (image: ViewerImage) => PairShown | null;
@@ -80,23 +91,20 @@ export function createComparePair(
 ): ComparePair {
   /** Each hang of the pair keeps its panes' views under a name of its own. */
   let hangs = 0;
-  /** What was hung last: its two exams, and the slice the prior's pane was put on. */
-  let last: {
-    shown: PairShown;
-    exams: readonly string[];
-    prior: DisplaySetLike;
-    index: number;
-  } | null = null;
-  /** Studies all of whose series have come, as far as this asked for them; and those one of whose series could not
-   *  be read, so that what came is all there is. */
+  /** What was hung last, and the slice the prior's pane was put on. */
+  let last: { shown: PairShown; prior: DisplaySetLike; index: number } | null = null;
+  /** Studies all of whose series have come, as far as this asked for them; and those given up at so many of them,
+   *  nothing more having come for a while. */
   const whole = new Set<string>();
-  const inPart = new Set<string>();
+  const givenUp = new Map<string, number>();
   const complete = (study: string) => whole.has(study) || studies.loaded(study);
 
   const csOf = (s: ViewerServices, viewportId: string) =>
     s.cornerstoneViewportService.getCornerstoneViewport(viewportId) ?? null;
   const setsOf = (s: ViewerServices, study: string): Series[] =>
-    (s.displaySetService.getActiveDisplaySets() as Series[]).filter(d => d.StudyInstanceUID === study);
+    (s.displaySetService.getActiveDisplaySets() as Series[]).filter(
+      d => d.StudyInstanceUID === study
+    );
   const seriesOf = (s: ViewerServices, study: string): Series[] => {
     const images = setsOf(s, study).filter(
       d => !d.isAllInOne && !d.unsupported && !isNonImageDisplaySet(d) && instancesOf(d).length > 0
@@ -115,6 +123,23 @@ export function createComparePair(
     Modality: String(d.Modality ?? ''),
   });
 
+  /** The side of the body a series is of, as its images say it, else its exam's name (and its own, of a limb: of a
+   *  chest, "left lateral" is how it was taken). */
+  const sideOf = (d: DisplaySetLike): string | null => {
+    const at = middle(d) as unknown as Record<string, unknown> | undefined;
+    const tag = String(at?.ImageLaterality || at?.Laterality || '').toUpperCase();
+    if (tag === 'L' || tag === 'R') {
+      return tag;
+    }
+    const sideIn = (said: unknown) => {
+      const [left, right] = SIDES.map(re => re.test(String(said ?? '')));
+      return left === right ? null : left ? 'L' : 'R';
+    };
+    const limb = ['extremity', 'breast'].includes(getBodyPart(studyOf(d)));
+    const own = (d as { SeriesDescription?: unknown }).SeriesDescription;
+    return (limb ? sideIn(own) : null) ?? sideIn(at?.StudyDescription);
+  };
+
   const factsOf = (d: DisplaySetLike, siblings: DisplaySetLike[]): SeriesFacts => {
     const at = middle(d) as unknown as Record<string, unknown>;
     const modality = getModalityFamily(studyOf(d)) ?? '';
@@ -122,6 +147,7 @@ export function createComparePair(
     const thickness = Number(at?.SliceThickness);
     return {
       modality,
+      side: sideOf(d),
       plane: modality === 'CT' || modality === 'MR' ? (getImagePlane(d, siblings) ?? null) : null,
       kind:
         modality === 'CT'
@@ -153,31 +179,29 @@ export function createComparePair(
     return own >= 0 ? own : roll.findIndex(i => i.sopInstanceUid === image.sopInstanceUid);
   };
 
-  /** From a series' first image to its last, in the patient's space; null: they do not say where they are. */
+  /** From a series' first image to its last, in the patient's space. Null: they do not say where they are, or do not
+   *  go one way (the same levels again and again, a planning picture among them). */
   const courseOf = (d: DisplaySetLike): number[] | null => {
     const all = instancesOf(d);
-    const [first, end] = [planeOf(all[0]), planeOf(all[all.length - 1])];
-    if (all.length < 2 || !first || !end) {
+    const [end, half] = [all.length - 1, all.length >> 1];
+    const [from, mid, to] = [0, half, end].map(i => planeOf(all[i]));
+    if (end < 1 || !from || !mid || !to) {
       return null;
     }
-    const far = first.normal.reduce((n, x, i) => n + x * (end.point[i] - first.point[i]), 0);
-    return first.normal.map(x => x * far);
+    const along = (at: typeof from) =>
+      from.normal.reduce((n, x, i) => n + x * (at.point[i] - from.point[i]), 0);
+    const far = along(to);
+    const onItsWay = Math.abs(along(mid) / far - half / end) < 0.25;
+    return onItsWay ? from.normal.map(x => x * far) : null;
   };
   /** Whether two series are numbered from opposite ends. */
   const opposite = (a: number[], b: number[]) =>
     a.reduce((n, x, i) => n + x * b[i], 0) < -0.5 * Math.hypot(...a) * Math.hypot(...b);
-  const laterality = (d: DisplaySetLike): string | null => {
-    const at = middle(d) as unknown as Record<string, unknown> | undefined;
-    const side = String(at?.ImageLaterality || at?.Laterality || '').toUpperCase();
-    return side === 'L' || side === 'R' ? side : null;
-  };
   const reachBetween = (a: DisplaySetLike, b: DisplaySetLike): PairShown['reach'] => {
-    const [x, y] = [a, b].map(d => baseRegion(getBodyPart(studyOf(d))));
-    if (x !== 'unknown' && y !== 'unknown' && x !== y) {
+    if (ofOtherParts(studyOf(a), studyOf(b))) {
       return 'other-part';
     }
-    const [side, other] = [laterality(a), laterality(b)];
-    if (side && other && side !== other) {
+    if (otherSide({ side: sideOf(a) }, { side: sideOf(b) })) {
       return 'other-side';
     }
     const [mine, theirs] = [courseOf(a), courseOf(b)];
@@ -208,20 +232,44 @@ export function createComparePair(
     }
   };
 
+  /** Today's series, and its slice to open on: the finding's own image, else the one the reader is on, else the middle
+   *  of the fullest. */
+  const todaysIn = (s: ViewerServices, ask: PairAsk) => {
+    const mine = setsOf(s, ask.study);
+    const here = (image: ViewerImage | null) => (image && holding(mine, image) ? image : null);
+    const finding = here(ask.finding());
+    const own = finding ?? here(ask.onScreen());
+    const d =
+      (own && holding(mine, own)) ??
+      seriesOf(s, ask.study).sort((a, b) => instancesOf(b).length - instancesOf(a).length)[0];
+    return d
+      ? {
+          d,
+          facts: factsOf(d, mine),
+          index: own ? indexIn(d, own) : Math.floor(rollOf(d).length / 2),
+          /** It is to go there: else a pane that stays is where the reader has it. */
+          moves: !!finding,
+        }
+      : null;
+  };
+  type Todays = NonNullable<ReturnType<typeof todaysIn>>;
+  /** Whether nothing else of that exam could stand better beside today's, whatever is still to come. */
+  const noneLiker = (today: Todays, d: Series, all: Series[]): boolean => {
+    const [facts, reach] = [factsOf(d, all), reachBetween(today.d, d)];
+    // (a radiograph has no level: its view says what it is)
+    const same =
+      reach === 'same' || (reach === 'unknown' && facts.modality === 'XR' && !!facts.kind);
+    return same && asLikeAsCanBe(today.facts, facts);
+  };
+
   /**
-   * That exam's series: at once where one of them is as like as can be (or holds the image named), else once all
-   * have come, however long the archive takes. A list half here would have the coronal stand for an axial still on
-   * its way, and an exam whose list waits behind today's images (28 Dec 2026, dev: 15 s and more) have none.
+   * Waits for that exam's series: until one of them could not be more like today's (or holds the image named), else
+   * until all have come, however long the archive takes. A list half here would have the coronal stand for an axial
+   * still on its way, and an exam whose list waits behind today's images (28 Dec 2026, dev: 15 s and more) have none.
    */
-  const priorSeries = async (
-    s: ViewerServices,
-    ask: PairAsk,
-    today: SeriesFacts,
-    stillWanted: () => boolean
-  ): Promise<{ here: Series[]; waited: boolean }> => {
+  const cameIn = async (s: ViewerServices, ask: PairAsk, turn: PairTurn): Promise<void> => {
     const study = ask.priorStudy;
-    let here = seriesOf(s, study);
-    let asked = !here.length || !complete(study);
+    let asked = !complete(study) || !seriesOf(s, study).length;
     if (asked) {
       const settled = (all?: unknown) => {
         asked = false;
@@ -231,33 +279,34 @@ export function createComparePair(
       };
       studies.load(study).then(settled, () => settled());
     }
-    let [waited, count, since] = [false, -1, 0];
+    let [count, since] = [-1, 0];
     const enough = (): boolean => {
-      const all = setsOf(s, study);
-      if (ask.prior ? holding(all, ask.prior) : here.some(d => asLikeAsCanBe(today, factsOf(d, all)))) {
+      const today = todaysIn(s, ask);
+      if (!today) {
+        return complete(ask.study);
+      }
+      const [all, here, named] = [setsOf(s, study), seriesOf(s, study), ask.named()];
+      if (named ? holding(all, named) : here.some(d => noneLiker(today, d, all))) {
         return true;
       }
-      if (here.length !== count || asked) {
-        [count, since] = [here.length, Date.now()];
-      }
-      if (complete(study) || inPart.has(study)) {
+      if (complete(study)) {
         return here.length > 0 || !asked;
       }
-      // (a load that failed tells no end: then once nothing more has come for a while)
-      if (!asked && Date.now() - since > VIEW_READY_MS) {
-        inPart.add(study);
+      if (asked || here.length !== count) {
+        [count, since] = [here.length, Date.now()];
       }
-      return inPart.has(study);
+      // (a load that failed, or that another asked for, tells no end: then once nothing more has come for a while)
+      if (!asked && Date.now() - since > VIEW_READY_MS) {
+        givenUp.set(study, count);
+      }
+      return !asked && givenUp.get(study) === count;
     };
-    while (stillWanted() && !enough()) {
-      waited = true;
+    while (turn.wanted() && !(enough() && turn.free())) {
       await sleep(win, 100);
-      here = seriesOf(s, study);
     }
-    return { here, waited };
   };
 
-  const show: ComparePair['show'] = async (ask, stillWanted, onHang) => {
+  const show: ComparePair['show'] = async (ask, turn) => {
     const nothing = (state: 'none' | 'failed'): PairShown => ({
       state,
       exact: false,
@@ -270,71 +319,74 @@ export function createComparePair(
       return nothing('failed');
     }
     try {
-      const mine = setsOf(s, ask.study);
-      const own = ask.today.find(image => image && holding(mine, image)) ?? null;
-      const today =
-        (own && holding(mine, own)) ??
-        seriesOf(s, ask.study).sort((a, b) => instancesOf(b).length - instancesOf(a).length)[0];
-      if (!today) {
-        return nothing('failed');
-      }
-      const facts = factsOf(today, mine);
-      const { here: priors, waited } = await priorSeries(s, ask, facts, stillWanted);
-      if (!stillWanted() || !priors.length) {
-        return nothing(complete(ask.priorStudy) ? 'none' : 'failed');
+      await cameIn(s, ask, turn);
+      const [today, priors] = [todaysIn(s, ask), seriesOf(s, ask.priorStudy)];
+      if (!turn.wanted() || !today || !priors.length) {
+        return nothing(today && complete(ask.priorStudy) ? 'none' : 'failed');
       }
       const all = setsOf(s, ask.priorStudy);
-      const named = ask.prior && holding(all, ask.prior);
+      const image = ask.named();
+      const named = image && holding(all, image);
       const like = likest(
-        facts,
+        today.facts,
         priors.map(d => ({ d, facts: factsOf(d, all) }))
       );
       const prior = named ?? (like as { d: Series }).d;
       const shown: PairShown = {
         state: 'up',
         exact: !!named,
-        today: facts,
+        today: today.facts,
         prior: factsOf(prior, all),
-        reach: reachBetween(today, prior),
+        reach: reachBetween(today.d, prior),
+        partial: !complete(ask.priorStudy),
       };
-      const at = own ? indexIn(today, own) : Math.floor(rollOf(today).length / 2);
-      const there = named ? indexIn(prior, ask.prior as ViewerImage) : levelIn(today, at, prior);
-      const window = windowOn(s, today);
-      const sameKind = facts.modality === 'CT' && facts.kind === shown.prior?.kind;
-      onHang(waited);
+      const index = named
+        ? indexIn(prior, image as ViewerImage)
+        : levelIn(today.d, today.index, prior);
+      const window = windowOn(s, today.d);
+      const sameKind = today.facts.modality === 'CT' && today.facts.kind === shown.prior?.kind;
       const until = Date.now() + VIEW_READY_MS;
-      await hang(s, [
-        { d: today, index: at, window },
-        { d: prior, index: there, window: sameKind ? window : null },
-      ]);
-      last = { shown, exams: [ask.study, ask.priorStudy], prior, index: there };
-      const wanted = [
-        { id: TODAY, d: today, index: at },
-        { id: PRIOR, d: prior, index: there },
-      ];
+      const stays = await hang(
+        s,
+        [
+          { d: today.d, index: today.index, window },
+          { d: prior, index, window: sameKind ? window : null },
+        ],
+        turn.onHang()
+      );
+      // each to its slice as soon as it is there, once: the reader may roll one while the other's images come. A pane
+      // that stays is where the reader has it (the two lined up, too) unless there is an image to go to.
+      const going = new Map<string, { d: DisplaySetLike; index: number }>();
+      if (!stays.today || today.moves) {
+        going.set(TODAY, today);
+      }
+      if (!stays.prior || !stays.today || today.moves || named) {
+        going.set(PRIOR, { d: prior, index });
+      }
+      const pane = going.has(PRIOR) ? null : csOf(s, PRIOR);
+      last = { shown, prior, index: (pane && sliceOf(pane)) ?? index };
       let hung = false;
-      while (stillWanted()) {
-        const up = wanted.every(({ id, d }) => {
-          const has = s.viewportGridService.getState().viewports.get(id)?.displaySetInstanceUIDs?.[0];
-          return has === d.displaySetInstanceUID && !!csOf(s, id)?.getCurrentImageId?.();
-        });
-        if (up) {
-          wanted.forEach(({ id, d, index }) =>
-            goTo(csOf(s, id) as NonNullable<ReturnType<typeof csOf>>, d, index)
-          );
-          return shown;
+      while (turn.wanted() && going.size) {
+        const { viewports } = s.viewportGridService.getState();
+        for (const [id, { d, index: to }] of going) {
+          const cs = csOf(s, id);
+          const has = viewports.get(id)?.displaySetInstanceUIDs?.[0];
+          if (cs?.getCurrentImageId?.() && has === d.displaySetInstanceUID) {
+            goTo(cs, d, to);
+            going.delete(id);
+          }
         }
         // (another layout took their place before their images came: it is over, as it would be after)
-        if (hung && !onScreen()) {
-          return shown;
+        if (!going.size || (hung && !onScreen())) {
+          break;
         }
         hung ||= onScreen();
         if (Date.now() > until) {
-          break;
+          return nothing('failed');
         }
         await sleep(win, 30);
       }
-      return nothing('failed');
+      return shown;
     } catch (_) {
       return nothing('failed');
     }
@@ -343,7 +395,9 @@ export function createComparePair(
   /** The window today's series has on screen now: both panes open with it. */
   function windowOn(s: ViewerServices, today: DisplaySetLike) {
     for (const vp of s.viewportGridService.getState().viewports.values()) {
-      const hung = (vp.displaySetInstanceUIDs ?? []).map(id => s.displaySetService.getDisplaySetByUID(id));
+      const hung = (vp.displaySetInstanceUIDs ?? []).map(id =>
+        s.displaySetService.getDisplaySetByUID(id)
+      );
       const holds = hung.some(
         d =>
           d?.displaySetInstanceUID === today.displaySetInstanceUID ||
@@ -361,23 +415,29 @@ export function createComparePair(
     return null;
   }
 
+  /** Puts the panes up; where they go `over` a pair's own, one that has its series already stays as it is, with all the
+   *  reader did in it. */
   async function hang(
     s: ViewerServices,
-    panes: Array<{ d: DisplaySetLike; index: number; window: ReturnType<typeof windowOn> }>
-  ): Promise<void> {
+    panes: Array<{ d: DisplaySetLike; index: number; window: ReturnType<typeof windowOn> }>,
+    over: boolean
+  ): Promise<{ today: boolean; prior: boolean }> {
     const grid = s.viewportGridService.getState();
     const stays = panes.map(({ d }, i) => {
-      const has = grid.viewports.get(COMPARE_PANES[i]);
+      const has = over ? grid.viewports.get(COMPARE_PANES[i]) : undefined;
       return has?.displaySetInstanceUIDs?.[0] === d.displaySetInstanceUID ? has : null;
     });
     // the same two series again (another finding): the panes stay, their slices move
     if (grid.viewports.size === 2 && stays.every(Boolean)) {
       s.viewportGridService.setActiveViewportId(TODAY);
-      return;
+      return { today: true, prior: true };
     }
     const n = ++hangs;
     const viewports = panes.map(({ d, index, window }, i) => {
       const id = `pacsai-compare-${n}-${i}`;
+      if (stays[i]) {
+        return { ...stays[i] };
+      }
       return {
         displaySetInstanceUIDs: [d.displaySetInstanceUID],
         displaySetOptions: [
@@ -399,9 +459,8 @@ export function createComparePair(
           allowUnmatchedView: true,
           syncGroups: [],
           initialImageOptions: { index },
-          // the view each pane is left with is kept under its own name, not over the reader's; the one whose
-          // series stays (another prior beside it) keeps its zoom, too
-          presentationIds: stays[i]?.viewportOptions?.presentationIds ?? {
+          // the view each pane is left with is kept under its own name, not over the reader's
+          presentationIds: {
             positionPresentationId: id,
             lutPresentationId: id,
             segmentationPresentationId: id,
@@ -416,6 +475,7 @@ export function createComparePair(
       findOrCreateViewport: (position: number) => viewports[position],
       isHangingProtocolLayout: true,
     });
+    return { today: !!stays[0], prior: !!stays[1] };
   }
 
   const onScreen = (): boolean => {
@@ -427,14 +487,14 @@ export function createComparePair(
     }
   };
 
-  const strayed = (): boolean => {
+  const strayed: ComparePair['strayed'] = exams => {
     try {
       const s = services();
       const viewports = s?.viewportGridService.getState().viewports;
       return COMPARE_PANES.some((id, i) => {
         const uid = viewports?.get(id)?.displaySetInstanceUIDs?.[0];
         const study = uid && s?.displaySetService.getDisplaySetByUID(uid)?.StudyInstanceUID;
-        return !!study && !!last && study !== last.exams[i];
+        return !!study && study !== exams[i];
       });
     } catch (_) {
       return false;

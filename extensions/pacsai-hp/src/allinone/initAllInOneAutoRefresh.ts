@@ -38,7 +38,10 @@ export function initAllInOneAutoRefresh({
     // Skip our own composite additions (avoids an extra pass; the builder's
     // source-count guard would no-op them anyway, so there is no rebuild loop).
     // Milestone 19: and an exam loaded only to be compared, which no layout hangs.
-    if (added?.length && added.every(ds => ds?.isAllInOne || isOnlyCompared(ds?.StudyInstanceUID))) {
+    if (
+      added?.length &&
+      added.every(ds => ds?.isAllInOne || isOnlyCompared(ds?.StudyInstanceUID))
+    ) {
       return;
     }
     clearTimeout(timer);

@@ -37,7 +37,7 @@ import {
   useViewportsByPositionStore as byPosition,
 } from '@ohif/extension-default';
 import { getBrowsingMode, previewBrowsingMode, storedBrowsingMode } from '../allinone/browsingMode';
-import { getPriorUIDs, setComparisonRoles } from '../priors/roleRegistry';
+import { getPriorUIDs, getSiblingUIDs, setComparisonRoles } from '../priors/roleRegistry';
 import { hangingPlace } from './hangingPlace';
 
 function mockPages(): Record<string, unknown> {
@@ -48,7 +48,9 @@ const at = { protocolId: 'compareCT', stageIndex: 2, activeStudyUID: 'A' };
 const run = jest.fn((_: unknown, protocolId: string, options: { stageIndex?: number }) => {
   Object.assign(at, { protocolId, stageIndex: options.stageIndex ?? 0 });
 });
-const grid = (...ids: string[]) => ({ viewports: new Map(ids.map(id => [id, { viewportId: id }])) });
+const grid = (...ids: string[]) => ({
+  viewports: new Map(ids.map(id => [id, { viewportId: id }])),
+});
 
 beforeEach(() => {
   Object.assign(at, { protocolId: 'compareCT', stageIndex: 2, activeStudyUID: 'A' });
@@ -108,6 +110,15 @@ describe('the layout a place was held in', () => {
     at.stageIndex = 0;
     expect(hangingPlace.back(held)).toBe(false);
     expect(getPriorUIDs()).toEqual(['P1']);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("nor the session's other studies, found since", () => {
+    setComparisonRoles({ priors: [], siblings: [] });
+    const held = hangingPlace.now();
+    setComparisonRoles({ priors: [], siblings: ['C', 'T'] });
+    expect(hangingPlace.back(held)).toBe(false);
+    expect(getSiblingUIDs()).toEqual(['C', 'T']);
     expect(run).not.toHaveBeenCalled();
   });
 

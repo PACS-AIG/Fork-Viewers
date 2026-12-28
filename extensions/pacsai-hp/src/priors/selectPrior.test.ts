@@ -342,4 +342,30 @@ describe('while a finding is compared', () => {
     expect(viewer.run).not.toHaveBeenCalled();
     expect(getPriorUIDs()).toEqual([P1]);
   });
+
+  it('a study it is loading is asked for once; picked as the layout’s prior meanwhile, that waits for all of it', async () => {
+    const viewer = fakeViewer();
+    configurePriorSwitching(viewer.managers);
+    mockCreateDisplaySets.mockClear();
+    const all = deferred<unknown[]>();
+    mockCreateDisplaySets.mockReturnValue(all.promise);
+    const turns = async () => {
+      for (let i = 0; i < 12; i++) {
+        await Promise.resolve();
+      }
+    };
+    const [first, second] = [loadStudySeries(P2), loadStudySeries(P2)];
+    requestPriorSwitch({ studyInstanceUID: P2, replaceUID: P1 });
+    await turns();
+    expect(mockCreateDisplaySets).toHaveBeenCalledTimes(1);
+    expect(viewer.run).not.toHaveBeenCalled();
+    all.resolve([]);
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    await turns();
+    expect(getPriorUIDs()).toEqual([P2]);
+    expect(viewer.run).toHaveBeenCalled();
+    // (over: the next asks anew)
+    void loadStudySeries(P2);
+    expect(mockCreateDisplaySets).toHaveBeenCalledTimes(2);
+  });
 });

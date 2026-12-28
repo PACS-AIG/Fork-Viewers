@@ -73,9 +73,13 @@ export const hangingPlace: HangingPlace = {
     const held = value as Held;
     useToggleOneUpViewportGridStore.getState().setToggleOneUpViewportGridStore(held.oneUp);
     const [was, is] = [held.hanging, hangingNow()];
-    // (held before the case's prior was found, there is no layout of the comparison in it to come back to: that
-    // prior would be taken off every page)
-    if (!was || !is || was.study !== is.study || (!was.priors.length && is.priors.length)) {
+    // (held before the case's prior, or the session's other studies, were found, there is no layout with them in it to
+    // come back to: they would be taken off every page)
+    const foundSince = (then: string[], now: string[]) => !then.length && now.length > 0;
+    if (!was || !is || was.study !== is.study) {
+      return false;
+    }
+    if (foundSince(was.priors, is.priors) || foundSince(was.siblings, is.siblings)) {
       return false;
     }
     const roles = sameStudies(was.priors, is.priors) && sameStudies(was.siblings, is.siblings);
@@ -101,7 +105,8 @@ export const hangingPlace: HangingPlace = {
 
   forget: (panes, was) => {
     const isOne = (id: unknown) => typeof id === 'string' && panes.includes(id);
-    const holds = (grid: unknown) => [...((grid as Grid | null)?.viewports?.keys() ?? [])].some(isOne);
+    const holds = (grid: unknown) =>
+      [...((grid as Grid | null)?.viewports?.keys() ?? [])].some(isOne);
     // a page left with the panes on it would open with them again: with the reader's own grid instead
     const pages = useViewportGridStore.getState();
     for (const [page, grid] of Object.entries(pages.viewportGridState)) {

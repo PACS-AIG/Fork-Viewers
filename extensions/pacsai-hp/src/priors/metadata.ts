@@ -57,20 +57,17 @@ export function baseRegion(part: BodyPart): BodyPart {
 // would fall through to a generic 'spine'. Mirrors getImagePlane's letterBounded.
 const spineBounded = (body: string): RegExp => new RegExp(`(?<![a-z])(?:${body})(?![a-z])`, 'i');
 
+const SPINE_REGIONS: Array<[RegExp, BodyPart]> = [
+  [spineBounded('lumbar|lumbosacral|l[-_\\s]?spine|ls[-_\\s]?spine'), 'spine-lumbar'],
+  [spineBounded('thoracic\\s+spine|t[-_\\s]?spine|dorsal\\s+spine'), 'spine-thoracic'],
+  [spineBounded('cervical\\s+spine|c[-_\\s]?spine'), 'spine-cervical'],
+];
+const ANY_SPINE = spineBounded('spine|spinal|vertebr\\w*|myelogram');
+
 export function getSpineRegion(text: string): BodyPart | undefined {
-  if (spineBounded('lumbar|lumbosacral|l[-_\\s]?spine|ls[-_\\s]?spine').test(text)) {
-    return 'spine-lumbar';
-  }
-  if (spineBounded('thoracic\\s+spine|t[-_\\s]?spine|dorsal\\s+spine').test(text)) {
-    return 'spine-thoracic';
-  }
-  if (spineBounded('cervical\\s+spine|c[-_\\s]?spine').test(text)) {
-    return 'spine-cervical';
-  }
-  if (spineBounded('spine|spinal|vertebr\\w*|myelogram').test(text)) {
-    return 'spine';
-  }
-  return undefined;
+  return (
+    SPINE_REGIONS.find(([re]) => re.test(text))?.[1] ?? (ANY_SPINE.test(text) ? 'spine' : undefined)
+  );
 }
 
 /**
@@ -289,6 +286,35 @@ export function getBodyPart(study: StudyLike): BodyPart {
     return grouped;
   }
   return resolved;
+}
+
+/**
+ * Rev 11 milestone 19: every part of the body a study's name gives ("CT CHEST ABDOMEN PELVIS": three; a spine by its
+ * regions where it names them; the heart is in the chest). Empty: it names none.
+ */
+function partsOf(study: StudyLike): Set<BodyPart> {
+  const named = (said: unknown): Set<BodyPart> => {
+    const text = String(said ?? '');
+    const parts = new Set<BodyPart>(
+      BODY_PART_KEYWORDS.flatMap(([re, part]) =>
+        re.test(text) ? [part === 'cardiac' ? 'chest' : part] : []
+      )
+    );
+    const regions = SPINE_REGIONS.flatMap(([re, part]) => (re.test(text) ? [part] : []));
+    if (regions.length) {
+      parts.delete('spine');
+    }
+    return new Set([...parts, ...regions]);
+  };
+  const said = named(study.StudyDescription);
+  return said.size ? said : named(study.BodyPartExamined);
+}
+/** Whether two exams have no part of the body in common, as far as both name one. */
+export function ofOtherParts(a: StudyLike, b: StudyLike): boolean {
+  const [mine, theirs] = [[...partsOf(a)], [...partsOf(b)]];
+  const alike = (p: BodyPart, q: BodyPart) =>
+    p === q || (isSpine(p) && isSpine(q) && (p === 'spine' || q === 'spine'));
+  return mine.length > 0 && theirs.length > 0 && !mine.some(p => theirs.some(q => alike(p, q)));
 }
 
 /** Parse a DICOM date (YYYYMMDD) into a millisecond timestamp, or undefined. */

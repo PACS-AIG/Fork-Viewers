@@ -90,6 +90,7 @@ describe('readCompared', () => {
 
 const ct = (over: Partial<SeriesFacts> = {}): SeriesFacts => ({
   modality: 'CT',
+  side: null,
   plane: 'axial',
   kind: 'soft',
   thickness: 3,
@@ -121,9 +122,16 @@ describe('the like series', () => {
     expect(of(ct())).toBeUndefined();
   });
   it('is of the same modality before anything else', () => {
-    expect(of(ct(), ct({ modality: 'MR' }), ct({ plane: 'sagittal', kind: 'bone' }))).toMatchObject({
-      modality: 'CT',
-    });
+    expect(of(ct(), ct({ modality: 'MR' }), ct({ plane: 'sagittal', kind: 'bone' }))).toMatchObject(
+      {
+        modality: 'CT',
+      }
+    );
+  });
+  it('is of the same side of the body before plane and kind, where both say one', () => {
+    const [left, right] = [ct({ side: 'L', plane: 'coronal' }), ct({ side: 'R' })];
+    expect(of(ct({ side: 'L' }), right, left)).toBe(left);
+    expect(of(ct(), left, right)).toBe(right);
   });
   it("tells an MR's weighting by its description", () => {
     for (const [said, is] of [
@@ -170,7 +178,9 @@ describe('what is said of the images', () => {
       part: placeLine(shown({ reach: 'other-part' })),
       plane: placeLine(shown({ prior: ct({ plane: 'coronal' }) })),
       kind: placeLine(shown({ prior: ct({ kind: 'bone' }) })),
-      side: placeLine(shown({ reach: 'other-side' })),
+      side: placeLine(shown({ reach: 'other-side', prior: ct({ plane: 'coronal' }) })),
+      partPlane: placeLine(shown({ prior: ct({ plane: 'coronal' }), partial: true })),
+      partKind: placeLine(shown({ prior: ct({ kind: 'bone' }), partial: true })),
       untold: placeLine(shown({ reach: 'unknown' })),
       strayed: placeLine(shown({ exact: true }), true),
       modality: placeLine(shown({ prior: ct({ modality: 'MR' }) })),
@@ -182,11 +192,14 @@ describe('what is said of the images', () => {
       exact: 'Opened on the image that report’s record names for these words.',
       same: 'Opened at about the same level. Roll the prior to line it up.',
       range: 'That scan covers another range. Roll the prior to line it up.',
-      part: 'That exam is of another part of the body. Roll the prior to line it up.',
+      part: 'That exam is of another part of the body.',
       plane: 'That exam has no axial series: this one is coronal.',
-      kind:
-        'That exam has no axial soft-tissue series: this one is bone. Opened at about the same level. Roll the prior to line it up.',
-      side: 'That exam is of the other side. Roll the prior to line it up.',
+      kind: 'That exam has no axial soft-tissue series: this one is bone. Opened at about the same level. Roll the prior to line it up.',
+      side: 'That exam is of the other side.',
+      // (not all of it has come: what it does not have is not known)
+      partPlane: 'No axial series of that exam has come: this one is coronal.',
+      partKind:
+        'No axial soft-tissue series of that exam has come: this one is bone. Opened at about the same level. Roll the prior to line it up.',
       untold: 'Nothing in the images tells the level. Roll the prior to line it up.',
       strayed: 'One of the two panes shows another exam now. Return, or compare again.',
       modality: 'That exam has no CT series: this is its MR.',
@@ -204,7 +217,14 @@ describe('what is said of the images', () => {
     expect(notYetWord(shown({ state: 'failed' }))).toBe('not opened');
   });
   it('says nothing of the level of a single picture, but that it is another part or the other side', () => {
-    const film = { modality: 'XR', plane: null, kind: 'PA', thickness: null, images: 1 };
+    const film = {
+      modality: 'XR',
+      side: null,
+      plane: null,
+      kind: 'PA',
+      thickness: null,
+      images: 1,
+    };
     expect(placeLine(shown({ today: film, prior: film }))).toBe('');
     expect(placeLine(shown({ today: film, prior: { ...film, kind: 'LATERAL' } }))).toBe(
       'That exam has no PA series: this one is LATERAL.'

@@ -100,7 +100,13 @@ function readPrior(v: unknown): ComparedPrior | null {
 
 /** What the report asked, when it is a comparison of this case; else null. */
 export function readCompared(v: unknown, study: string | null): Compared | null {
-  if (!isObject(v) || typeof v.id !== 'string' || !ID.test(v.id) || !study || v.studyInstanceUid !== study) {
+  if (
+    !isObject(v) ||
+    typeof v.id !== 'string' ||
+    !ID.test(v.id) ||
+    !study ||
+    v.studyInstanceUid !== study
+  ) {
     return null;
   }
   const prior = readPrior(v.prior);
@@ -126,6 +132,8 @@ export function readCompared(v: unknown, study: string | null): Compared | null 
 /** A series as far as another is like it. */
 export interface SeriesFacts {
   modality: string;
+  /** The side of the body it is of, 'L' or 'R', where it says one. */
+  side: string | null;
   plane: string | null;
   /** What it is of its modality: a CT's kernel, an MR's weighting, a radiograph's view; '' unknown. */
   kind: string;
@@ -159,9 +167,13 @@ export function weightingOf(description: string): string {
   return has('t1', 'mprage', 'vibe', 'bravo') ? 't1' : '';
 }
 
-/** How far apart two series are: by modality, then plane, kind and thickness; last the fuller one. */
+/** Two series that say they are of the two sides of the body. */
+export const otherSide = (a: Pick<SeriesFacts, 'side'>, b: Pick<SeriesFacts, 'side'>): boolean =>
+  !!a.side && !!b.side && a.side !== b.side;
+/** How far apart two series are: by modality, side, plane, kind and thickness; last the fuller one. */
 const apart = (today: SeriesFacts, f: SeriesFacts): number[] => [
   Number(f.modality !== today.modality),
+  Number(otherSide(today, f)),
   Number(f.plane !== today.plane),
   Number(f.kind !== today.kind),
   today.thickness === null || f.thickness === null ? 0 : Math.abs(f.thickness - today.thickness),
@@ -173,8 +185,11 @@ export const asLikeAsCanBe = (today: SeriesFacts, f: SeriesFacts): boolean =>
     .slice(0, -1)
     .every(v => v < 0.01);
 
-/** The one of these most like today's: of its modality, then in its plane, of its kind, as thick, the fullest. */
-export function likest<S extends { facts: SeriesFacts }>(today: SeriesFacts, from: readonly S[]): S | null {
+/** The one of these most like today's: of its modality and side, in its plane, of its kind, as thick, the fullest. */
+export function likest<S extends { facts: SeriesFacts }>(
+  today: SeriesFacts,
+  from: readonly S[]
+): S | null {
   return (
     [...from].sort((a, b) => {
       const [x, y] = [apart(today, a.facts), apart(today, b.facts)];
@@ -186,7 +201,10 @@ export function likest<S extends { facts: SeriesFacts }>(today: SeriesFacts, fro
 
 /** The slice of a series as far down it as another is down its own (the scroll link's proportion). */
 export const asFarDown = (index: number, of: number, inSeriesOf: number): number =>
-  Math.min(inSeriesOf - 1, Math.max(0, Math.round((of > 1 ? index / (of - 1) : 0) * (inSeriesOf - 1))));
+  Math.min(
+    inSeriesOf - 1,
+    Math.max(0, Math.round((of > 1 ? index / (of - 1) : 0) * (inSeriesOf - 1)))
+  );
 
 /** Two scans of which one is shorter than this share of the other do not cover the same: the level by proportion was
  *  35 to 328 mm off in all three such dev pairs, at most 20 in the other 17 (28 Dec 2026). */
@@ -205,6 +223,8 @@ export interface PairShown {
   /** Another part of the body, the other side, or one scan much shorter than the other; 'unknown': nothing in the
    *  images tells their level (ultrasound, a radiograph, a clip). */
   reach: 'same' | 'other-part' | 'other-side' | 'other-range' | 'unknown';
+  /** Not all of that exam's series have come: what it does not have is not known. */
+  partial?: boolean;
 }
 
 const KINDS: Readonly<Record<string, string>> = {
@@ -250,24 +270,26 @@ export function placeLine(shown: PairShown | null, strayed = false): string {
   if (shown.exact) {
     return 'Opened on the image that report’s record names for these words.';
   }
+  if (shown.reach === 'other-part' || shown.reach === 'other-side') {
+    return REACHES[shown.reach];
+  }
+  const none = (what: string) =>
+    shown.partial ? `No ${what} series of that exam has come` : `That exam has no ${what} series`;
   if (!today || !prior || today.modality !== prior.modality) {
-    return `That exam has no ${today?.modality ?? 'such'} series: this is its ${prior?.modality ?? 'first'}.`;
+    return `${none(today?.modality ?? 'such')}: this is its ${prior?.modality ?? 'first'}.`;
   }
   if (today.plane && prior.plane && today.plane !== prior.plane) {
-    return `That exam has no ${today.plane} series: this one is ${prior.plane}.`;
+    return `${none(today.plane)}: this one is ${prior.plane}.`;
   }
   // (none of that kind in this plane: it may have one in another)
   const plane = today.plane ? `${today.plane} ` : '';
   const kind =
     today.kind && prior.kind && today.kind !== prior.kind
-      ? `That exam has no ${plane}${kindOf(today)} series: this one is ${kindOf(prior)}.`
+      ? `${none(`${plane}${kindOf(today)}`)}: this one is ${kindOf(prior)}.`
       : '';
-  const rolls = prior.images > 1;
-  const told = shown.reach === 'other-part' || shown.reach === 'other-side';
   return [
     kind,
-    rolls || told ? REACHES[shown.reach] : '',
-    rolls ? 'Roll the prior to line it up.' : '',
+    ...(prior.images > 1 ? [REACHES[shown.reach], 'Roll the prior to line it up.'] : []),
   ]
     .filter(Boolean)
     .join(' ');

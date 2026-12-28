@@ -90,6 +90,7 @@ interface CsViewport {
   getDefaultActor?: () => unknown;
   getZoom?: () => number;
   render?: () => void;
+  element?: Element;
 }
 export interface DisplaySetLike {
   displaySetInstanceUID: string;
@@ -428,7 +429,11 @@ const flippedOf = (cs: CsViewport): [boolean, boolean] => {
 };
 
 /** The imageId of an image among a viewport's own, or null. */
-export const imageIdIn = (cs: CsViewport, ds: DisplaySetLike, image: ViewerImage): string | null => {
+export const imageIdIn = (
+  cs: CsViewport,
+  ds: DisplaySetLike,
+  image: ViewerImage
+): string | null => {
   const own = instancesOf(ds).find(i => i?.SOPInstanceUID === image.sopInstanceUid)?.imageId;
   const ids = (cs.getImageIds?.() ?? []).filter(
     id => id === own || sopInstanceOf(id) === image.sopInstanceUid
@@ -695,15 +700,23 @@ export function createViewerPlace(
   };
 
   const restore: ViewerPlace['restore'] = async (held, stillWanted = () => true, over = false) => {
-    // Milestone 19: what the reader does on the images meanwhile stands: the later looks leave them alone.
-    let theirs = false;
+    // Milestone 19: what the reader does on the images meanwhile stands: the later looks leave the pane they work in
+    // alone, and every pane after a key or a control, which are of the whole viewer.
+    const theirs = new Set<string>();
     const act = (e: Event) => {
-      theirs ||= classifyInteraction(e) !== null;
+      if (classifyInteraction(e) === null) {
+        return;
+      }
+      const s = services();
+      const at = held.viewports.filter(
+        v => e.target instanceof Node && s && csOf(s, v.viewportId)?.element?.contains(e.target)
+      );
+      (at.length ? at : held.viewports).forEach(v => theirs.add(v.viewportId));
     };
     const ACTS = ['wheel', 'pointerdown', 'keydown'] as const;
     ACTS.forEach(type => win.addEventListener(type, act, { capture: true, passive: true }));
     try {
-      return await putBack(held, stillWanted, over, () => theirs);
+      return await putBack(held, stillWanted, over, theirs);
     } finally {
       ACTS.forEach(type => win.removeEventListener(type, act, { capture: true }));
     }
@@ -712,7 +725,7 @@ export function createViewerPlace(
     held: HeldView,
     stillWanted: () => boolean,
     over: boolean,
-    theirs: () => boolean
+    theirs: ReadonlySet<string>
   ): Promise<{ missing: string[] }> => {
     const s = services();
     if (!s) {
@@ -801,33 +814,37 @@ export function createViewerPlace(
       }
     }
     // OHIF's own remembered view can land after the held one: checked once more.
-    const untouched = () => stillWanted() && !theirs();
+    const leftAlone = () => (stillWanted() ? toApply.filter(v => !theirs.has(v.viewportId)) : []);
+    /** Its zoom and pan alone, where the slice and window are still the held ones. */
+    const turnBack = (cs: CsViewport, view: NonNullable<HeldViewport['view']>) => {
+      if (showsSliceAndWindow(cs, view) && !showsPresentation(cs, view)) {
+        applyPresentation(cs, view);
+      }
+    };
     await sleep(win, VIEW_SETTLE_MS);
-    for (const v of untouched() ? toApply : []) {
+    for (const v of leftAlone()) {
       const cs = csOf(s, v.viewportId);
       const view = v.view as NonNullable<HeldViewport['view']>;
       if (cs && ready.has(v.viewportId) && !showsView(cs, view)) {
-        apply(v.viewportId, cs, view);
+        if (theirs.size) {
+          turnBack(cs, view); // (its slice may have followed the pane they work in)
+        } else {
+          apply(v.viewportId, cs, view);
+        }
       }
       // (a pane OHIF set up again after its first look has lost the links put back)
       relink(s, v);
     }
-    // Milestone 7: and once more, later, for the zoom and pan alone, where the
-    // slice and window are still the held ones (nothing the reader did since).
+    // Milestone 7: and once more, later, for the zoom and pan alone (a reader who
+    // has scrolled or windowed since is not pulled back).
     await sleep(win, VIEW_LATE_SETTLE_MS);
-    for (const v of untouched() ? toApply : []) {
+    for (const v of leftAlone()) {
       const cs = csOf(s, v.viewportId);
-      const view = v.view as NonNullable<HeldViewport['view']>;
-      if (
-        cs &&
-        ready.has(v.viewportId) &&
-        showsSliceAndWindow(cs, view) &&
-        !showsPresentation(cs, view)
-      ) {
-        applyPresentation(cs, view);
+      if (cs && ready.has(v.viewportId)) {
+        turnBack(cs, v.view as NonNullable<HeldViewport['view']>);
       }
     }
-    if (!sameGrid && untouched()) {
+    if (!sameGrid && stillWanted() && !theirs.size) {
       activate(s, held.grid.activeViewportId);
     }
     return { missing: missing.map(v => v.series) };

@@ -108,12 +108,9 @@ export async function selectPrior({
     // madeInClient = false for the same reason the loader passes false: this is
     // background loading, and `true` makes the study-browser panel scroll itself
     // and pop accordions open as if the user had jumped to the study.
-    await requestDisplaySetCreationForStudy(
-      dataSource,
-      displaySetService,
-      studyInstanceUID,
-      false
-    );
+    // (one that Compare is loading is waited for: with a series of it here already, this would hang that one alone)
+    await (comparedLoads.get(studyInstanceUID) ??
+      requestDisplaySetCreationForStudy(dataSource, displaySetService, studyInstanceUID, false));
     // Before the roles: they are the CASE's, and they steer its hang.
     if (noLongerTheCase('display sets')) {
       return;
@@ -260,22 +257,26 @@ export function setComparedSwitch(next: ((studyInstanceUID: string) => boolean) 
   compareWith = next;
 }
 
-/** Milestone 19: a study's series, asked for where none is here; nothing is hung. True once all have come, false where
- *  it did not ask. */
-export async function loadStudySeries(studyInstanceUID: string): Promise<boolean> {
+/** The studies Compare is loading now. */
+const comparedLoads = new Map<string, Promise<boolean>>();
+
+/** Milestone 19: a study's series, asked for where none is here (or on their way for it already); nothing is hung. True
+ *  once all have come, false where it did not ask. */
+export function loadStudySeries(studyInstanceUID: string): Promise<boolean> {
   const [dataSource] = managers?.extensionManager.getActiveDataSource() ?? [];
   const displaySetService = managers?.servicesManager?.services?.displaySetService;
-  if (!dataSource || !displaySetService) {
-    return false;
+  const under = comparedLoads.get(studyInstanceUID);
+  if (under || !dataSource || !displaySetService) {
+    return under ?? Promise.resolve(false);
   }
   noteLoadedToCompare(studyInstanceUID);
-  const came = await requestDisplaySetCreationForStudy(
-    dataSource,
-    displaySetService,
-    studyInstanceUID,
-    false
-  );
-  return came !== undefined;
+  const load = Promise.resolve(
+    requestDisplaySetCreationForStudy(dataSource, displaySetService, studyInstanceUID, false)
+  )
+    .then(came => came !== undefined)
+    .finally(() => comparedLoads.delete(studyInstanceUID));
+  comparedLoads.set(studyInstanceUID, load);
+  return load;
 }
 
 /** Switch the compared prior from the UI (the on-image prior switcher). */

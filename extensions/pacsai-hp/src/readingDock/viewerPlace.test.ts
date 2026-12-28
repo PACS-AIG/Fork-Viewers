@@ -164,10 +164,23 @@ describe('a held place, exactly as it was (milestone 19)', () => {
       await jest.advanceTimersByTimeAsync(50);
     }
   };
-  function viewer(hanging = { now: jest.fn(() => 'page 2'), back: jest.fn(() => false), forget: jest.fn() }) {
-    const view = { idx: 7, zoom: 1.4, pan: [3, -2], invert: true, flip: [true, false] };
+  function viewer(
+    hanging = { now: jest.fn(() => 'page 2'), back: jest.fn(() => false), forget: jest.fn() },
+    panes = 1
+  ) {
     const made: string[] = [];
-    const cs = {
+    const paneOf = () => {
+      const view = { idx: 7, zoom: 1.4, pan: [3, -2], invert: true, flip: [true, false] };
+      return { view, cs: csOf(view) };
+    };
+    const csOf = (view: {
+      idx: number;
+      zoom: number;
+      pan: number[];
+      invert: boolean;
+      flip: boolean[];
+    }) => ({
+      element: document.createElement('div') as Element,
       getCurrentImageId: () => 'img',
       getCurrentImageIdIndex: () => view.idx,
       getViewReference: () => ({ at: view.idx }),
@@ -193,25 +206,27 @@ describe('a held place, exactly as it was (milestone 19)', () => {
       },
       getRenderingEngine: () => ({ id: 'engine' }),
       render: () => undefined,
-    };
+    });
+    const all = Array.from({ length: panes }, paneOf);
+    const [{ view }] = all;
     const links = [
       { id: 'layout-scroll', type: 'pacsaiscroll' },
       { id: 'layout-own', type: 'voi' },
       { id: 'VOI_SYNC_CT', type: 'voi' },
     ];
     const grid = {
-      layout: { numRows: 1, numCols: 1 },
-      viewports: new Map([
-        [
-          'vp-0',
+      layout: { numRows: 1, numCols: panes },
+      viewports: new Map(
+        all.map((_, i) => [
+          `vp-${i}`,
           {
-            viewportId: 'vp-0',
-            positionId: '0-0',
+            viewportId: `vp-${i}`,
+            positionId: `${i}-0`,
             displaySetInstanceUIDs: ['ds-1'],
             viewportOptions: { syncGroups: [{ type: 'voi', id: 'layout-own' }] },
           },
-        ],
-      ]),
+        ])
+      ),
       activeViewportId: 'vp-0',
     };
     const setLayout = jest.fn();
@@ -223,7 +238,9 @@ describe('a held place, exactly as it was (milestone 19)', () => {
         getDisplaySetsUIDsForViewport: () => ['ds-1'],
         setActiveViewportId: jest.fn(),
       },
-      cornerstoneViewportService: { getCornerstoneViewport: () => cs },
+      cornerstoneViewportService: {
+        getCornerstoneViewport: (id: string) => all[Number(id.slice(3))]?.cs,
+      },
       displaySetService: {
         getDisplaySetByUID: () => ({ displaySetInstanceUID: 'ds-1' }),
         getActiveDisplaySets: () => [],
@@ -244,6 +261,7 @@ describe('a held place, exactly as it was (milestone 19)', () => {
       },
     };
     return {
+      all,
       view,
       made,
       links,
@@ -324,6 +342,32 @@ describe('a held place, exactly as it was (milestone 19)', () => {
     void f.place.restore(held!);
     await flush();
     expect(f.view).toMatchObject({ idx: 7, zoom: 1.4 });
+    document.body.innerHTML = '';
+  });
+
+  it('and theirs alone: a pane beside it that OHIF sets up late still gets its zoom and its links', async () => {
+    document.body.innerHTML = '<div data-cy="viewport-grid"></div>';
+    const f = viewer(undefined, 2);
+    const [mine, other] = f.all;
+    f.all.forEach(p => document.body.firstElementChild?.append(p.cs.element));
+    const held = f.place.capture();
+    void f.place.restore(held!);
+    await jest.advanceTimersByTimeAsync(150);
+    mine.cs.element.dispatchEvent(new Event('wheel', { bubbles: true }));
+    Object.assign(mine.view, { idx: 11, zoom: 2 });
+    Object.assign(other.view, { zoom: 0.8, pan: [0, 0] });
+    f.links.splice(2, 1);
+    await flush();
+    expect(mine.view).toMatchObject({ idx: 11, zoom: 2 });
+    expect(other.view).toMatchObject({ idx: 7, zoom: 1.4, pan: [3, -2] });
+    expect(f.links.map(l => l.id)).toContain('VOI_SYNC_CT');
+    // one whose slice followed the pane they work in is not pulled back
+    void f.place.restore(held!);
+    await jest.advanceTimersByTimeAsync(150);
+    mine.cs.element.dispatchEvent(new Event('wheel', { bubbles: true }));
+    f.all.forEach(p => (p.view.idx = 12));
+    await flush();
+    expect(f.all.map(p => p.view.idx)).toEqual([12, 12]);
     document.body.innerHTML = '';
   });
 

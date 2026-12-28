@@ -20,7 +20,8 @@ export const readingCompare: ReadingCompare = {
     {
       load: loadStudySeries,
       loaded: study =>
-        (DicomMetadataStore.getStudy(study) as { isLoaded?: boolean } | undefined)?.isLoaded === true,
+        (DicomMetadataStore.getStudy(study) as { isLoaded?: boolean } | undefined)?.isLoaded ===
+        true,
     }
   ),
   comparedPrior: setComparedPrior,

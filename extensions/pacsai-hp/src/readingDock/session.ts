@@ -263,9 +263,9 @@ export function readingViewerHotkeys(): Array<{ label: string; keys: string[] }>
  * Milestone 16, PR 1: whether a tool is being used on the images now (cornerstone's own
  * state, handed in at registration: this module loads without it).
  */
-let toolBusySource: (() => unknown) | null = null;
-export function setReadingToolBusy(source: (() => unknown) | null): void {
-  toolBusySource = typeof source === 'function' ? source : null;
+let toolInUse: { busy: () => boolean; letGo: () => void } | null = null;
+export function setReadingTool(tool: { busy: () => boolean; letGo: () => void } | null): void {
+  toolInUse = tool;
 }
 
 /**
@@ -344,7 +344,8 @@ export function ensureReadingDock(): ReadingDock {
     channel: readingChannelDeps(),
     viewerUser: viewerUserSub,
     viewerUserIsApp,
-    toolBusy: () => toolBusySource?.() === true,
+    toolBusy: () => toolInUse?.busy() === true,
+    letGoOfTool: () => toolInUse?.letGo(),
     signOutOfApp: () =>
       signOutOfApp({
         fetchFn: (url, init) => window.fetch(url, init as RequestInit),

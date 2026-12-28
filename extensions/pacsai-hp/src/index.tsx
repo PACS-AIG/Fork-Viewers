@@ -27,11 +27,8 @@ import {
 import createScrollSyncSynchronizer from './sync/createScrollSyncSynchronizer';
 import createAllInOneScrollSynchronizer from './sync/createAllInOneScrollSynchronizer';
 import installRgbStackViewportFix from './utils/installRgbStackViewportFix';
-import {
-  getSessionStudies,
-  getShownRole,
-  subscribeSessionStudies,
-} from './priors/roleRegistry';
+import letGoOfTool, { isToolInUse } from './utils/letGoOfTool';
+import { getSessionStudies, getShownRole, subscribeSessionStudies } from './priors/roleRegistry';
 import { configurePriorSwitching } from './priors/selectPrior';
 import initAttemptObservers from './attempt/initAttemptObservers';
 import installImagePoolHold from './startup/installImagePoolHold';
@@ -44,7 +41,7 @@ import {
   readingDockEnabled,
   setReadingCompare,
   setReadingHanging,
-  setReadingToolBusy,
+  setReadingTool,
   setReadingViewerUser,
   setReadingViewerServices,
 } from './readingDock/session';
@@ -78,10 +75,7 @@ import {
   metaData as csMetaData,
 } from '@cornerstonejs/core';
 import { loadImageForVolume } from './readingSystem/anatomy/volumeLoader';
-import {
-  ToolGroupManager as CsToolGroupManager,
-  state as csToolsState,
-} from '@cornerstonejs/tools';
+import { ToolGroupManager as CsToolGroupManager } from '@cornerstonejs/tools';
 import { READING_MODES_UITYPE, REFINE_AVAILABLE_EVALUATOR } from './getToolbarModule';
 import initAllInOneAutoRefresh from './allinone/initAllInOneAutoRefresh';
 import initScrollSyncBinding from './sync/initScrollSyncBinding';
@@ -137,8 +131,9 @@ const pacsaiHpExtension: Types.Extensions.Extension = {
     // display sets for the chosen study before re-hanging.
     configurePriorSwitching({ servicesManager, extensionManager });
 
-    // Milestone 16, PR 1: a measured line is told to the report once no tool is being used on it.
-    setReadingToolBusy(() => csToolsState?.isInteractingWithTool === true);
+    // Milestone 16, PR 1: a measured line is told to the report once no tool is being used on it. Milestone 19: and one
+    // half drawn is given up as the images are put back.
+    setReadingTool({ busy: isToolInUse, letGo: letGoOfTool });
     // Milestone 19: which layout is up, for a place held and put back.
     setReadingHanging(hangingPlace);
     // Milestone 19 (F108): a prior beside today's for one finding.
