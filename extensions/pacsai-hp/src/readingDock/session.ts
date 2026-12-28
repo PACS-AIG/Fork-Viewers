@@ -14,10 +14,11 @@ import {
   isReadingPath,
   type ReadingChannelDeps,
   type ReadingDock,
+  type ReadingDockDeps,
 } from './readingDock';
 import { loadIsland } from './islandLoader';
 import { signOutOfApp } from './appSignOut';
-import { createViewerPlace, type ViewerServices } from './viewerPlace';
+import { createViewerPlace, type HangingPlace, type ViewerServices } from './viewerPlace';
 
 declare global {
   interface Window {
@@ -267,6 +268,31 @@ export function setReadingToolBusy(source: (() => unknown) | null): void {
   toolBusySource = typeof source === 'function' ? source : null;
 }
 
+/**
+ * Milestone 19: what hangs layouts and series, handed in at registration (this module loads without
+ * it): the layout's half of a held place (arrange/hangingPlace.ts), and the two panes of a comparison
+ * (./compareHost.ts).
+ */
+let hangingPlace: HangingPlace | null = null;
+export function setReadingHanging(place: HangingPlace | null): void {
+  hangingPlace = place;
+}
+export type ReadingCompare = Pick<
+  ReadingDockDeps,
+  'comparePair' | 'comparedPrior' | 'compareEnded'
+>;
+let readingCompare: ReadingCompare = {};
+export function setReadingCompare(parts: ReadingCompare): void {
+  readingCompare = parts;
+}
+/** The images' place over the services the mode handed in. */
+const placeHere = () =>
+  createViewerPlace(() => viewerServices, window, {
+    now: () => hangingPlace?.now() ?? null,
+    back: held => hangingPlace?.back(held) === true,
+    forget: (panes, was) => hangingPlace?.forget(panes, was),
+  });
+
 /** Milestone 7 (Arrange): the same services, as the mode handed them in (null before). */
 export function readingViewerServices(): Record<string, unknown> | null {
   return viewerServices as unknown as Record<string, unknown> | null;
@@ -279,7 +305,7 @@ export function readingViewerPlace(): ReturnType<typeof createViewerPlace> | nul
     return null;
   }
   if (!arrangePlace) {
-    arrangePlace = createViewerPlace(() => viewerServices, window);
+    arrangePlace = placeHere();
   }
   return arrangePlace;
 }
@@ -350,7 +376,8 @@ export function ensureReadingDock(): ReadingDock {
         REPORT_WINDOW,
         reportWindowFeatures(window.screen)
       ),
-    viewerPlace: createViewerPlace(() => viewerServices, window),
+    viewerPlace: placeHere(),
+    ...readingCompare,
     viewerHotkeys: readingViewerHotkeys,
   });
   installHarnessHook();

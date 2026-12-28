@@ -6,7 +6,7 @@ import {
   studyDescriptionOverlayItem,
   patientInfoOverlayItems,
   clinicalContextOverlayItem,
-  getStudyRole,
+  getShownRole,
   formatStudyDateTime,
   overlayTextLine,
 } from '@ohif/extension-pacsai-hp';
@@ -205,7 +205,7 @@ function modeFactory({ modeConfiguration }) {
       customizationService.setCustomizations({
         'studyBrowser.studyRoleResolver': {
           $set: (studyInstanceUID: string) =>
-            getStudyRole(studyInstanceUID, hangingProtocolService.getState?.()?.activeStudyUID),
+            getShownRole(studyInstanceUID, hangingProtocolService.getState?.()?.activeStudyUID),
         },
       });
 

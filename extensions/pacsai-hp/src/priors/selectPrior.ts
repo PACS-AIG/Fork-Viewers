@@ -250,6 +250,24 @@ export function configurePriorSwitching(next: {
   managers = next;
 }
 
+/**
+ * Rev 11 milestone 19 (F108): on a pane of "Compare this finding" the switcher changes the prior of
+ * that comparison, in place, and the layout keeps its own. The reading window hands this in (session.ts).
+ */
+let compareWith: ((studyInstanceUID: string) => boolean) | null = null;
+export function setComparedSwitch(next: ((studyInstanceUID: string) => boolean) | null): void {
+  compareWith = next;
+}
+
+/** Milestone 19: a study's list of series, asked for if it is not here; nothing is hung. */
+export async function loadStudySeries(studyInstanceUID: string): Promise<void> {
+  const [dataSource] = managers?.extensionManager.getActiveDataSource() ?? [];
+  const displaySetService = managers?.servicesManager?.services?.displaySetService;
+  if (dataSource && displaySetService) {
+    await requestDisplaySetCreationForStudy(dataSource, displaySetService, studyInstanceUID, false);
+  }
+}
+
 /** Switch the compared prior from the UI (the on-image prior switcher). */
 export function requestPriorSwitch(opts: {
   studyInstanceUID?: string;
@@ -257,6 +275,9 @@ export function requestPriorSwitch(opts: {
 }): void {
   if (!managers) {
     console.warn('[pacsai-hp] prior switching not configured');
+    return;
+  }
+  if (opts.studyInstanceUID && compareWith?.(opts.studyInstanceUID)) {
     return;
   }
   void selectPrior({ ...managers, ...opts });

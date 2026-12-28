@@ -115,6 +115,7 @@ export function subscribeSessionStudies(cb: () => void): () => void {
 export function clearComparisonRoles(): void {
   priorUIDs = new Set();
   siblingUIDs = new Set();
+  comparedPrior = null;
   setSessionStudies([]);
   setAvailablePriors([]);
 }
@@ -140,6 +141,36 @@ export function getStudyRole(
     return 'sibling';
   }
   return undefined;
+}
+
+/**
+ * Rev 11 milestone 19, PR 1 (28 Dec 2026; F108): the prior "Compare this finding" has put beside
+ * today's, while it is on screen. The reader sees it as a prior (its pane's label, the series list's
+ * mark), but no layout is hung by it: the layouts keep the prior they have.
+ */
+let comparedPrior: string | null = null;
+
+export function setComparedPrior(studyInstanceUID: string | null): void {
+  if (studyInstanceUID === comparedPrior) {
+    return;
+  }
+  comparedPrior = studyInstanceUID;
+  priorListeners.forEach(cb => cb());
+}
+
+export function getComparedPrior(): string | null {
+  return comparedPrior;
+}
+
+/** A study's role as the reader sees it: its comparison role, or a prior while it is compared. */
+export function getShownRole(
+  studyInstanceUID: string | undefined,
+  activeStudyUID: string | undefined
+): StudyRole | undefined {
+  return (
+    getStudyRole(studyInstanceUID, activeStudyUID) ??
+    (studyInstanceUID && studyInstanceUID === comparedPrior ? 'prior' : undefined)
+  );
 }
 
 export default getStudyRole;

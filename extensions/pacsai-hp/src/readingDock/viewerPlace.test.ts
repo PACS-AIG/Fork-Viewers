@@ -157,6 +157,156 @@ describe('F58: putting the held view back (zoom and pan, milestone 7)', () => {
   });
 });
 
+/** Milestone 19 (F108, "an exact Return"): what did not come back until then. */
+describe('a held place, exactly as it was (milestone 19)', () => {
+  const flush = async (ms = VIEW_SETTLE_MS + VIEW_LATE_SETTLE_MS + 50) => {
+    for (let at = 0; at < ms; at += 50) {
+      await jest.advanceTimersByTimeAsync(50);
+    }
+  };
+  function viewer(hanging = { now: jest.fn(() => 'page 2'), back: jest.fn(() => false), forget: jest.fn() }) {
+    const view = { idx: 7, zoom: 1.4, pan: [3, -2], invert: true, flip: [true, false] };
+    const made: string[] = [];
+    const cs = {
+      getCurrentImageId: () => 'img',
+      getCurrentImageIdIndex: () => view.idx,
+      getViewReference: () => ({ at: view.idx }),
+      setViewReference: (r: { at: number }) => {
+        view.idx = r.at;
+      },
+      getCamera: () => ({ flipHorizontal: view.flip[0], flipVertical: view.flip[1] }),
+      // (turning an image over moves it, as cornerstone does)
+      setCamera: (c: { flipHorizontal: boolean; flipVertical: boolean }) => {
+        view.flip = [c.flipHorizontal, c.flipVertical];
+        view.pan = [-view.pan[0], view.pan[1]];
+        made.push('flip');
+      },
+      getViewPresentation: () => ({ zoom: view.zoom, pan: [...view.pan], rotation: 0 }),
+      setViewPresentation: (p: { zoom: number; pan: number[] }) => {
+        view.zoom = p.zoom;
+        view.pan = [...p.pan];
+        made.push('zoom');
+      },
+      getProperties: () => ({ voiRange: { lower: 0, upper: 80 }, invert: view.invert }),
+      setProperties: (p: { invert?: boolean }) => {
+        view.invert = p.invert === true;
+      },
+      getRenderingEngine: () => ({ id: 'engine' }),
+      render: () => undefined,
+    };
+    const links = [
+      { id: 'layout-scroll', type: 'pacsaiscroll' },
+      { id: 'layout-own', type: 'voi' },
+      { id: 'VOI_SYNC_CT', type: 'voi' },
+    ];
+    const grid = {
+      layout: { numRows: 1, numCols: 1 },
+      viewports: new Map([
+        [
+          'vp-0',
+          {
+            viewportId: 'vp-0',
+            positionId: '0-0',
+            displaySetInstanceUIDs: ['ds-1'],
+            viewportOptions: { syncGroups: [{ type: 'voi', id: 'layout-own' }] },
+          },
+        ],
+      ]),
+      activeViewportId: 'vp-0',
+    };
+    const setLayout = jest.fn();
+    const services = {
+      viewportGridService: {
+        getState: () => grid,
+        setLayout,
+        getLayoutOptionsFromState: () => [],
+        getDisplaySetsUIDsForViewport: () => ['ds-1'],
+        setActiveViewportId: jest.fn(),
+      },
+      cornerstoneViewportService: { getCornerstoneViewport: () => cs },
+      displaySetService: {
+        getDisplaySetByUID: () => ({ displaySetInstanceUID: 'ds-1' }),
+        getActiveDisplaySets: () => [],
+      },
+      syncGroupService: {
+        getSynchronizersForViewport: () =>
+          links.map(l => ({ ...l, hasSourceViewport: () => true, hasTargetViewport: () => true })),
+        getSynchronizerType: (l: unknown) => (l as { type: string }).type,
+        addViewportToSyncGroup: jest.fn((_: string, __: string, l: (typeof links)[number]) => {
+          links.push(l);
+        }),
+        removeViewportFromSyncGroup: jest.fn((_: string, __: string, id: string) => {
+          links.splice(
+            links.findIndex(l => l.id === id),
+            1
+          );
+        }),
+      },
+    };
+    return {
+      view,
+      made,
+      links,
+      setLayout,
+      services,
+      hanging,
+      place: createViewerPlace(() => services as never, window, hanging),
+    };
+  }
+
+  it('turned over and inverted, as each pane was: turned first, since that moves the image', async () => {
+    const f = viewer();
+    const held = f.place.capture();
+    Object.assign(f.view, { pan: [0, 0], invert: false, flip: [false, true] });
+    void f.place.restore(held!);
+    await flush();
+    expect(f.view).toMatchObject({ pan: [3, -2], invert: true, flip: [true, false] });
+    expect(f.made.slice(0, 2)).toEqual(['flip', 'zoom']);
+  });
+
+  it("the links the reader had turned on, and none they turned on since; the layout's own are its own", async () => {
+    const f = viewer();
+    const held = f.place.capture();
+    expect(held?.viewports[0].links.map(l => l.id)).toEqual(['VOI_SYNC_CT']);
+    f.links.splice(2, 1, { id: 'VOI_SYNC_MR', type: 'voi' });
+    void f.place.restore(held!);
+    await flush();
+    expect(f.links.map(l => l.id)).toEqual(['layout-scroll', 'layout-own', 'VOI_SYNC_CT']);
+  });
+
+  it('the layout itself: where that hung a page again, the held grid goes over it', async () => {
+    const f = viewer();
+    const held = f.place.capture();
+    void f.place.restore(held!);
+    await flush();
+    expect(f.hanging.back).toHaveBeenCalledWith('page 2');
+    expect(f.setLayout).not.toHaveBeenCalled();
+    f.hanging.back.mockReturnValue(true);
+    void f.place.restore(held!);
+    await flush();
+    expect(f.setLayout).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops where the reader has gone on: nothing is put back over what they do next', async () => {
+    const f = viewer();
+    const held = f.place.capture();
+    let wanted = true;
+    void f.place.restore(held!, () => wanted);
+    await jest.advanceTimersByTimeAsync(10);
+    wanted = false;
+    Object.assign(f.view, { zoom: 9, idx: 1 });
+    await flush();
+    expect(f.view).toMatchObject({ zoom: 9, idx: 1 });
+  });
+
+  it('forgets panes in the grids the viewer remembers, the held one in their place', () => {
+    const f = viewer();
+    const held = f.place.capture();
+    f.place.forget(['a', 'b'], held);
+    expect(f.hanging.forget).toHaveBeenCalledWith(['a', 'b'], held?.grid);
+  });
+});
+
 describe("the reader's selection (milestone 25, PR 6)", () => {
   const ROUTE = '1.2.840.9.1';
   const PRIOR = '1.2.840.9.2';

@@ -31,6 +31,8 @@ export interface StripState {
   sign: StripSign;
   blocker: { text: string; fix: 'show' | null } | null;
   line: { code: string; text: string; actions: Array<{ id: string; label: string }> } | null;
+  /** Milestone 19 (F108): the finding Compare would take, by its words; null: none, or no prior. */
+  compare: string | null;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -95,14 +97,16 @@ export function readStripState(v: unknown): StripState | null {
     sign: v.sign as StripSign,
     blocker,
     line,
+    compare: text(v.compare, 200),
   };
 }
 
 /** One of the strip's buttons: `sign` (the island's Sign), `review` and `show`
- *  (show the report: Both), or `line:<id>` (an action of the island's line). */
+ *  (show the report: Both), `compare`, or `line:<id>` (an action of the island's line). */
 export interface StripAction {
   id: string;
   label: string;
+  title?: string;
   disabled: boolean;
   primary: boolean;
 }
@@ -164,6 +168,15 @@ export function stripView(state: StripState): StripView {
       break;
     default:
       actions = [sign('Sign', true)];
+  }
+  if (state.compare) {
+    actions.unshift({
+      id: 'compare',
+      label: '⇄ Compare',
+      title: `Beside the prior: ${state.compare}`,
+      disabled: false,
+      primary: false,
+    });
   }
   return {
     linkText,

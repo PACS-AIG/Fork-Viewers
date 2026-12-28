@@ -1,5 +1,5 @@
 import React from 'react';
-import { getStudyRole } from '../priors/roleRegistry';
+import { getShownRole } from '../priors/roleRegistry';
 import { formatInterval, formatStudyDateTime } from './formatStudyDateTime';
 import RoleTag from './RoleTag';
 import PriorSwitcher from './PriorSwitcher';
@@ -24,7 +24,7 @@ import PriorSwitcher from './PriorSwitcher';
  * Design notes:
  *  - The WORD carries the meaning, not the color alone (a meaningful share of
  *    radiologists are red/green color-deficient) — color is reinforcement.
- *  - GREEN is tied to the REPORT TARGET, not the focused pane: `getStudyRole`
+ *  - GREEN is tied to the REPORT TARGET, not the focused pane: `getShownRole`
  *    derives `current` from the hanging protocol's activeStudyUID (the hung/report
  *    study), which does NOT change when the user clicks into a prior pane to
  *    scroll it. "Which pane has focus" is the separate cyan active-viewport
@@ -83,7 +83,7 @@ export const studyRoleOverlayItem = {
 
     const activeStudyUID =
       servicesManager?.services?.hangingProtocolService?.getState?.()?.activeStudyUID;
-    const role = getStudyRole(displaySet.StudyInstanceUID, activeStudyUID);
+    const role = getShownRole(displaySet.StudyInstanceUID, activeStudyUID);
 
     // Only the report target (current) and temporal priors are tagged; siblings
     // (same-session) are intentionally left unmarked.

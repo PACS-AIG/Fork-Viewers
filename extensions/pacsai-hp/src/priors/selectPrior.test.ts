@@ -6,7 +6,14 @@
  * The real pinGeneration, role registry and re-hang (its run() is the fake's);
  * the attempt generation and the active study are the test's to move.
  */
-import { clearComparisonRoles, getPriorUIDs, setComparisonRoles } from './roleRegistry';
+import {
+  clearComparisonRoles,
+  getPriorUIDs,
+  getShownRole,
+  getStudyRole,
+  setComparedPrior,
+  setComparisonRoles,
+} from './roleRegistry';
 
 const A = '1.2.840.99.1'; // the case the pick is made on
 const B = '1.2.840.99.2'; // the case after the switch
@@ -35,7 +42,12 @@ jest.mock('@ohif/extension-default', () => ({
   requestDisplaySetCreationForStudy: (...args: unknown[]) => mockCreateDisplaySets(...args),
 }));
 
-import selectPrior from './selectPrior';
+import selectPrior, {
+  configurePriorSwitching,
+  loadStudySeries,
+  requestPriorSwitch,
+  setComparedSwitch,
+} from './selectPrior';
 import { endCase } from './pinCase';
 
 function deferred<T>() {
@@ -81,6 +93,7 @@ function fakeViewer({ pickedMatchable = true } = {}) {
     uiNotificationService: { show, hide },
   };
   const extensionManager = { getActiveDataSource: () => [{}] };
+  const managers = { servicesManager: { services }, extensionManager };
   const pick = (studyInstanceUID = P2, replaceUID = P1) =>
     selectPrior({ servicesManager: { services }, extensionManager, studyInstanceUID, replaceUID });
   /** switchStudy to B: the trace opens generation 2, the mode re-hangs for B, B's grid shows. */
@@ -92,7 +105,7 @@ function fakeViewer({ pickedMatchable = true } = {}) {
       setComparisonRoles({ priors: [PB], siblings: [] });
     }
   };
-  return { state, picked, run, show, hide, pick, switchToB };
+  return { state, picked, run, show, hide, pick, switchToB, managers };
 }
 
 const LOADING = 'notification:Loading selected prior…';
@@ -286,5 +299,47 @@ describe('selectPrior: the mode exit (pinCase endCase)', () => {
 
     endCase();
     expect(viewer.hide).toHaveBeenCalledWith(advisory);
+  });
+});
+
+/** Milestone 19 (F108): a finding compared with a prior that the layout does not hang. */
+describe('while a finding is compared', () => {
+  afterEach(() => setComparedSwitch(null));
+
+  it('its prior is shown as one, and no layout is hung by it', () => {
+    setComparedPrior(P2);
+    expect(getShownRole(P2, A)).toBe('prior');
+    expect(getStudyRole(P2, A)).toBeUndefined();
+    expect(getShownRole(P1, A)).toBe('prior');
+    expect(getShownRole(A, A)).toBe('current');
+    setComparedPrior(null);
+    expect(getShownRole(P2, A)).toBeUndefined();
+    setComparedPrior(P2);
+    clearComparisonRoles();
+    expect(getShownRole(P2, A)).toBeUndefined();
+  });
+
+  it("another prior picked on its pane is the comparison's: the layout keeps its own", () => {
+    const viewer = fakeViewer();
+    const taken = jest.fn(() => true);
+    configurePriorSwitching(viewer.managers);
+    setComparedSwitch(taken);
+    requestPriorSwitch({ studyInstanceUID: P2, replaceUID: P1 });
+    expect(taken).toHaveBeenCalledWith(P2);
+    expect(getPriorUIDs()).toEqual([P1]);
+    expect(viewer.run).not.toHaveBeenCalled();
+    // none on screen: the layout's prior changes, as before
+    taken.mockReturnValue(false);
+    requestPriorSwitch({ studyInstanceUID: P2, replaceUID: P1 });
+    expect(mockCreateDisplaySets).toHaveBeenCalled();
+  });
+
+  it("asks for a study's series without hanging anything", async () => {
+    const viewer = fakeViewer();
+    configurePriorSwitching(viewer.managers);
+    await loadStudySeries(P2);
+    expect(mockCreateDisplaySets).toHaveBeenCalledWith({}, expect.anything(), P2, false);
+    expect(viewer.run).not.toHaveBeenCalled();
+    expect(getPriorUIDs()).toEqual([P1]);
   });
 });

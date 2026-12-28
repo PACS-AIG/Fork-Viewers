@@ -27,7 +27,12 @@ import {
 import createScrollSyncSynchronizer from './sync/createScrollSyncSynchronizer';
 import createAllInOneScrollSynchronizer from './sync/createAllInOneScrollSynchronizer';
 import installRgbStackViewportFix from './utils/installRgbStackViewportFix';
-import { getSessionStudies, getStudyRole, subscribeSessionStudies } from './priors/roleRegistry';
+import {
+  getSessionStudies,
+  getShownRole,
+  getStudyRole,
+  subscribeSessionStudies,
+} from './priors/roleRegistry';
 import { configurePriorSwitching } from './priors/selectPrior';
 import initAttemptObservers from './attempt/initAttemptObservers';
 import installImagePoolHold from './startup/installImagePoolHold';
@@ -38,6 +43,8 @@ import {
   currentReadingDock,
   ensureReadingDock,
   readingDockEnabled,
+  setReadingCompare,
+  setReadingHanging,
   setReadingToolBusy,
   setReadingViewerUser,
   setReadingViewerServices,
@@ -89,6 +96,8 @@ import {
   hangingCaseLeft,
   openArrangeFromMenu,
 } from './arrange/arrangeHost';
+import { hangingPlace } from './arrange/hangingPlace';
+import { readingCompare } from './readingDock/compareHost';
 
 /** Sync type registered for cross-study (current vs prior) relative scroll sync. */
 export const SCROLL_SYNC_TYPE = 'pacsaiscroll';
@@ -131,6 +140,10 @@ const pacsaiHpExtension: Types.Extensions.Extension = {
 
     // Milestone 16, PR 1: a measured line is told to the report once no tool is being used on it.
     setReadingToolBusy(() => csToolsState?.isInteractingWithTool === true);
+    // Milestone 19: which layout is up, for a place held and put back.
+    setReadingHanging(hangingPlace);
+    // Milestone 19 (F108): a prior beside today's for one finding.
+    setReadingCompare(readingCompare);
 
     // RS-36: the CT analysis pane's anatomy layers draw on cornerstone's viewports; a click
     // on them picks a structure only under a left-button tool that does nothing with a click.
@@ -243,6 +256,7 @@ export {
   clinicalContextOverlayItem,
   CLINICAL_CONTEXT_OVERLAY_ITEM_ID,
   getStudyRole,
+  getShownRole,
   formatStudyDateTime,
   formatDicomTimeHM,
   OverlayTextLine,
