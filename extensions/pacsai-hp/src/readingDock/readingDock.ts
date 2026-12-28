@@ -336,7 +336,7 @@ export interface ReadingDock {
   /** Milestone 16, PR 1 (MEAS-01): a line may have been drawn, changed, picked or
    *  deleted: told to the island once it is finished, while the app takes lines. */
   lineChanged: () => void;
-  /** Milestone 19 (F108): a comparison is on screen, or its images are on their way back. */
+  /** Milestone 19 (F108): a pair is on screen or on its way, or the images are on their way back from one. */
   comparing: () => boolean;
   /** Milestone 19: the comparison on screen with this prior instead; false when there is none. */
   comparePrior: (studyInstanceUid: string) => boolean;
@@ -418,6 +418,8 @@ export const LINE_SETTLE_MS = 120;
 
 /** Milestone 19: Compare asked for before the report can say what of. */
 export const NOTHING_TO_COMPARE_LINE = 'Nothing to compare yet: the report is not open';
+/** Milestone 19: an exam the viewer lists and the report does not. */
+export const NOT_IN_REPORT_LINE = 'That exam is not among the report’s earlier exams';
 
 /** Where the reader was, to come back to. `shown`: the mode they were taken to. */
 interface WayBack {
@@ -433,6 +435,8 @@ interface Comparing {
   ask: Compared;
   /** Where the reader was before the first of them. */
   place: WayBack;
+  /** The images are still the reader's own: that exam is on its way, or has none here. */
+  own: boolean;
   /** And before an image the report opened in it. */
   away: WayBack | null;
   shown: PairShown | null;
@@ -519,9 +523,13 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   let imageAsk = 0;
   let returning: Promise<unknown> = Promise.resolve();
   let returningTo: WayBack | null = null;
-  // Milestone 19 (F108): the comparison asked for last; what the report was told of it.
+  // Milestone 19 (F108): the comparison asked for last; what the report was told of it, and the strip of its panes;
+  // those that are over, whose words may still come; and a Return from one under way.
   let comparing: Comparing | null = null;
   let toldCompare: string | null = null;
+  let toldStrayed = false;
+  const overCompares = new Set<string>();
+  let returningPair = false;
   const compareCounts = { asks: 0, returns: 0 };
   // Milestone 25, PR 6 (F05): the dock's own keys, as the report's command list gives them.
   let dockKeys: Readonly<Record<DockCommandId, readonly string[]>> = DOCK_KEYS;
@@ -956,7 +964,9 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       compared && {
         ask: compared.ask,
         shown: compared.shown,
-        key: dockKeys.compare[0] ? keyWords(dockKeys.compare[0]) : null,
+        strayed: toldStrayed,
+        // (at another finding, the key compares that one)
+        key: dockKeys.compare[0] && !strip?.compare ? keyWords(dockKeys.compare[0]) : null,
       }
     );
     gridWatch?.disconnect();
@@ -1039,7 +1049,9 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       : s?.studyInstanceUid === islandStudy;
     if (s && ofShownCase) {
       signed = true;
-      void returnFromCompare();
+      if (comparing) {
+        void returnFromCompare();
+      }
     }
     if (s && ofShownCase && (s as { offer?: unknown }).offer === true) {
       // F72: the island offers the next case in its line: the window stays
@@ -1163,6 +1175,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         ownImages.away = null;
         // Milestone 19: and a comparison to its own.
         comparing = null;
+        overCompares.clear();
         endReturn();
         islandCase = null;
         signed = false;
@@ -1350,7 +1363,10 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     if (gone) {
       return;
     }
-    if (comparing && (compareUp() ? comparing.ask.id : null) !== toldCompare) {
+    if (
+      comparing &&
+      ((compareUp() ? comparing.ask.id : null) !== toldCompare || pairStrayed() !== toldStrayed)
+    ) {
       apply();
     }
     if (selectionTimer !== null) {
@@ -1466,19 +1482,21 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     await takeBack(at);
     return true;
   };
-  /** Where the reader is now; or where a return still settling is taking them. */
-  const wayBack = (study: string): WayBack => {
-    if (returningTo?.study === study) {
-      return { ...returningTo, shown: requested };
-    }
-    let now: HeldView | null = null;
+  const viewNow = (): HeldView | null => {
     try {
-      now = deps.viewerPlace?.capture() ?? null;
+      return deps.viewerPlace?.capture() ?? null;
     } catch (_) {
-      now = null;
+      return null;
     }
-    return { study, view: now, mode: requested, fallback, shown: requested };
   };
+  /** Where the reader is now; or where a return still settling is taking them. */
+  const wayBack = (study: string): WayBack => ({
+    study,
+    view: returningTo?.study === study ? returningTo.view : viewNow(),
+    mode: requested,
+    fallback,
+    shown: requested,
+  });
   /** The report covers the images: they come up beside it where both fit, else in its place. */
   const bringImages = (at: WayBack): boolean => {
     for (const mode of ['both', 'images'] as const) {
@@ -1493,8 +1511,28 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   const endReturn = () => {
     returns++;
     returningTo = null;
+    returningPair = false;
   };
-  const takeBack = async (at: WayBack): Promise<void> => {
+  /** Puts the images back. `over`: over a pair just put up, which the grid may not tell of yet. */
+  const restoreView = async (at: WayBack, over = false): Promise<string[]> => {
+    endReturn();
+    const mine = returns;
+    if (!at.view || !deps.viewerPlace) {
+      return [];
+    }
+    [returningTo, returningPair] = [at, over];
+    let missing: string[] = [];
+    try {
+      missing = (await deps.viewerPlace.restore(at.view, () => mine === returns, over)).missing;
+    } catch (_) {
+      missing = []; // (the images stay)
+    }
+    if (mine === returns) {
+      endReturn();
+    }
+    return missing;
+  };
+  const takeBack = async (at: WayBack, over = false): Promise<void> => {
     // The panes first, the images behind them. (Shown the images in the report's place, the
     // reader came back to the report by its mode: that is not another arrangement.)
     const cameBack = at.shown === 'images' && requested === 'report';
@@ -1502,22 +1540,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       fallback = at.fallback;
       setMode(at.mode, 'system');
     }
-    endReturn();
-    const mine = returns;
-    const back = async () => {
-      if (at.view && deps.viewerPlace) {
-        returningTo = at;
-        try {
-          await deps.viewerPlace.restore(at.view, () => mine === returns);
-        } catch (_) {
-          /* the images stay */
-        }
-        if (mine === returns) {
-          returningTo = null;
-        }
-      }
-    };
-    returning = back();
+    returning = restoreView(at, over);
     await returning;
   };
 
@@ -1525,12 +1548,19 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   /** Whether the comparison shows: while its panes do. A layout the reader chose since takes them off, and
    *  Arrange's Cancel brings them back. (With no images of that exam, its words stand alone.) */
   function compareUp(): boolean {
-    return !!comparing && (comparing.shown?.state !== 'up' || deps.comparePair?.onScreen() === true);
+    return (
+      !!comparing &&
+      comparing.study === routeStudy &&
+      (comparing.shown?.state !== 'up' || deps.comparePair?.onScreen() === true)
+    );
   }
+  const pairStrayed = (): boolean =>
+    comparing?.shown?.state === 'up' && deps.comparePair?.strayed() === true;
   /** Tells the report and the series list which comparison is on screen, when that changed. */
   function followCompare(): void {
     const on = compareUp() ? comparing : null;
     const id = on?.ask.id ?? null;
+    toldStrayed = !!on && pairStrayed();
     if (id === toldCompare) {
       return;
     }
@@ -1565,30 +1595,46 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       apply();
       return true;
     }
+    if (overCompares.has(ask.id)) {
+      return false; // (the words of one that is over)
+    }
     compareCounts.asks++;
     imageAsk++;
     readDockKeys();
-    const place = compareUp() && comparing ? comparing.place : wayBack(routeStudy);
+    const was = compareUp() ? comparing : null;
+    const place = was?.place ?? wayBack(routeStudy);
+    const own = was ? was.own : !returningTo;
     endReturn();
-    comparing = { study: routeStudy, ask, place, away: null, shown: null };
+    if (comparing) {
+      overCompares.add(comparing.ask.id);
+    }
+    // The same finding beside another prior: today's pane stays on the slice the reader has it on.
+    const { image, words, section } = ask.today;
+    const again =
+      !!was && !was.own && was.ask.today.words === words && was.ask.today.section === section;
+    comparing = { study: routeStudy, ask, place, own, away: null, shown: null };
     apply();
-    void hangPair(comparing);
+    void hangPair(comparing, again ? null : image);
     return true;
   };
-  const hangPair = async (now: Comparing): Promise<void> => {
+  const hangPair = async (now: Comparing, today: ViewerImage | null): Promise<void> => {
     const wanted = () => comparing === now && !gone && routeStudy === now.study;
     const shown = bringImages(now.place)
       ? await deps.comparePair?.show(
           {
             study: now.study,
-            today: [
-              now.ask.today.image,
-              deps.viewerPlace?.selection(now.study)?.image ?? null,
-            ],
+            today: [today, deps.viewerPlace?.selection(now.study)?.image ?? null],
             priorStudy: now.ask.prior.studyInstanceUid,
             prior: now.ask.prior.image,
           },
-          wanted
+          wanted,
+          waited => {
+            // Where the reader is as the pair goes up: they may have read on while that exam came.
+            if (now.own && (waited || now.away)) {
+              now.place.view = now.away?.view ?? viewNow();
+            }
+            [now.own, now.away] = [false, null];
+          }
         )
       : undefined;
     if (wanted()) {
@@ -1605,19 +1651,34 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   /** Everything as it was before the first comparison: the images, and the report alone if it was. */
   const returnFromCompare = async (): Promise<boolean> => {
     const was = compareUp() ? comparing : null;
-    comparing = null;
-    imageAsk++;
-    if (!was || gone || was.study !== routeStudy) {
+    if (!was || gone) {
       return false;
     }
+    comparing = null;
+    overCompares.add(was.ask.id);
+    imageAsk++;
     compareCounts.returns++;
-    // The strip goes first: the images are put back into the room they had.
+    // The strip goes first: the images are put back into the room they had. (Images that were the reader's own
+    // all along stay where they have gone on to.)
     apply();
-    const back = takeBack(was.place);
+    const back = was.own
+      ? takeBack({ ...was.place, view: was.away?.view ?? null })
+      : takeBack(was.place, true);
     deps.viewerPlace?.forget(COMPARE_PANES, was.place.view);
     await back;
     if (!comparing && !returningTo) {
       deps.compareEnded?.();
+    }
+    return true;
+  };
+  /** Another prior picked on a pane of the comparison is the comparison's, whether the report knows that exam or
+   *  not; on the reader's own panes it is their layout's. */
+  const comparePrior = (study: string): boolean => {
+    if (!compareUp() || comparing?.own) {
+      return false;
+    }
+    if (handle?.compareFinding?.(study) !== true) {
+      showPlaceLine(NOT_IN_REPORT_LINE);
     }
     return true;
   };
@@ -2084,7 +2145,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       mode: requested,
       reportRatio,
       series,
-      comparing: compareUp() ? comparing : null,
+      comparing: compareUp() && comparing?.shown ? { ...comparing } : null,
     };
     placeCounts.holds++;
     showPlaceLine(heldLine(report ? { section: null } : null));
@@ -2111,6 +2172,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     // Milestone 19: the comparison held, or none (its panes come back with the images)
     imageAsk++;
     endReturn();
+    const ended = comparing;
     comparing = at.comparing && { ...at.comparing, shown: null };
     apply();
     try {
@@ -2121,20 +2183,15 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         reportRatio = at.reportRatio;
         apply();
       }
-      let missing: string[] = [];
       const back = comparing;
-      if (at.view && deps.viewerPlace) {
-        const mine = returns;
-        try {
-          missing = (await deps.viewerPlace.restore(at.view, () => mine === returns)).missing;
-        } catch (_) {
-          missing = [];
-        }
-      }
+      const { study, view: images, mode } = at;
+      const over = !!ended && !ended.own;
+      const missing = await restoreView({ study, view: images, mode, fallback, shown: mode }, over);
       if (back && comparing === back) {
         back.shown = at.comparing?.shown ?? null;
         apply();
-      } else if (!comparing) {
+      } else if (!comparing && ended) {
+        deps.viewerPlace?.forget(COMPARE_PANES, images);
         deps.compareEnded?.();
       }
       if (gone || held !== at) {
@@ -2469,11 +2526,13 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   // Alt+1/2/3 from inside the report: the island stops its keys before the
   // viewer's hotkeys see them, so the mode keys are relayed from here. Outside
   // the report the viewer's own hotkeys (radcopilot's) run them.
-  const inReport = (target: EventTarget | null): boolean =>
+  /** The report's dialogs and menus. */
+  const inPopup = (target: EventTarget | null): boolean =>
     target instanceof Node &&
-    (column.contains(target) ||
-      !!(target as Element).closest?.('[data-pacs-island-portal-host]') ||
+    (!!(target as Element).closest?.('[data-pacs-island-portal-host]') ||
       !!(target.parentElement?.closest?.('[data-pacs-island-portal-host]')));
+  const inReport = (target: EventTarget | null): boolean =>
+    (target instanceof Node && column.contains(target)) || inPopup(target);
   const onKeyDown = (e: KeyboardEvent) => {
     // Milestone 25, PR 6 (F05): the keys as the report's command list gives them. Milestone 19: read again at
     // a key with Alt, since the list has Compare's only once the report knows its switch.
@@ -2481,8 +2540,9 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       readDockKeys();
     }
     const command = dockCommandOf(e, dockKeys);
-    // Milestone 19 (F108): Compare, on the whole page; again at the same finding, back.
-    if (command === 'compare') {
+    // Milestone 19 (F108): Compare, on the whole page; again at the same finding, back. In a dialog of the report the
+    // key is the dialog's: the reader may be giving it to another command there.
+    if (command === 'compare' && !inPopup(e.target)) {
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) {
@@ -2806,8 +2866,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     toggleDictation,
     selectionChanged,
     lineChanged,
-    comparing: () => compareUp() || !!returningTo,
-    comparePrior: study => compareUp() && askCompare(study),
+    comparing: () => returningPair || (compareUp() && (!comparing?.own || !comparing.shown)),
+    comparePrior,
     focusReport,
     menuOptions,
     layoutNow,

@@ -27,9 +27,16 @@ import {
   noteHung,
   updateLayout,
 } from '../arrange/lateArrivals';
+// eslint-disable-next-line import/first
+import {
+  clearComparisonRoles,
+  noteLoadedToCompare,
+  setComparisonRoles,
+} from '../priors/roleRegistry';
 
 type DisplaySetLike = {
   displaySetInstanceUID: string;
+  StudyInstanceUID?: string;
   numImageFrames: number;
   isAllInOne?: boolean;
 };
@@ -53,7 +60,11 @@ function viewer() {
     sets: () => sets,
     /** A study's series arrive (the comparison, or the current study's late ones). */
     arrive: (...uids: string[]) => {
-      const added = uids.map(uid => ({ displaySetInstanceUID: uid, numImageFrames: 30 }));
+      const added = uids.map(uid => ({
+        displaySetInstanceUID: uid,
+        StudyInstanceUID: uid.slice(0, 1),
+        numImageFrames: 30,
+      }));
       sets = [...sets, ...added];
       listener({ displaySetsAdded: added });
       jest.advanceTimersByTime(600);
@@ -141,6 +152,27 @@ describe('the all-in-one refresh and late arrivals (milestone 7, PR 3)', () => {
     });
     jest.advanceTimersByTime(600);
     expect(sync).not.toHaveBeenCalled();
+    v.stop();
+  });
+
+  it('an exam loaded only to be compared moves and offers nothing (milestone 19), until a layout takes it', () => {
+    noteLoadedToCompare('c');
+    const v = viewer();
+    noteHung(v.sets());
+    v.arrive('c1', 'c2');
+    expect(sync).not.toHaveBeenCalled();
+    latchInteraction('scroll');
+    v.arrive('p1');
+    expect(lateView().held).toEqual({ kind: 'images', label: null });
+    noteHung(v.sets());
+    updateLayout();
+    v.arrive('c3');
+    expect(lateView().held).toBeNull();
+    // the reader's pick of it for the layout: its images are the layout's from then on
+    setComparisonRoles({ priors: ['c'], siblings: [] });
+    v.arrive('c4');
+    expect(lateView().held).toEqual({ kind: 'images', label: null });
+    clearComparisonRoles();
     v.stop();
   });
 });

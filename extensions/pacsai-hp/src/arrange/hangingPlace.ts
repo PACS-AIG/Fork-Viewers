@@ -73,7 +73,9 @@ export const hangingPlace: HangingPlace = {
     const held = value as Held;
     useToggleOneUpViewportGridStore.getState().setToggleOneUpViewportGridStore(held.oneUp);
     const [was, is] = [held.hanging, hangingNow()];
-    if (!was || !is || was.study !== is.study) {
+    // (held before the case's prior was found, there is no layout of the comparison in it to come back to: that
+    // prior would be taken off every page)
+    if (!was || !is || was.study !== is.study || (!was.priors.length && is.priors.length)) {
       return false;
     }
     const roles = sameStudies(was.priors, is.priors) && sameStudies(was.siblings, is.siblings);

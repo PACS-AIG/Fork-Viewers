@@ -7,7 +7,13 @@
  *
  * It takes the images' room, never lies over them. A press keeps the focus and the caret where they are.
  */
-import { placeLine, type Compared, type ComparedText, type PairShown } from './compareModel';
+import {
+  notYetWord,
+  placeLine,
+  type Compared,
+  type ComparedText,
+  type PairShown,
+} from './compareModel';
 
 /** It has this height from the moment it shows, so that the images do not move as the words come. */
 export const COMPARE_STRIP_PX = 122;
@@ -16,7 +22,9 @@ export interface CompareStripView {
   ask: Compared;
   /** Null: the images are on their way. */
   shown: PairShown | null;
-  /** The key that returns ("Alt+C"), or null where it has none. */
+  /** A pane shows another exam than it was opened with. */
+  strayed: boolean;
+  /** The key that returns now ("Alt+C"), or null where none does. */
   key: string | null;
 }
 export interface CompareStrip {
@@ -139,17 +147,21 @@ export function createCompareStrip(
     menu?.remove();
     menu = null;
     doc.removeEventListener('pointerdown', onOutside, true);
+    doc.removeEventListener('keydown', onEscape, true);
   };
   function onOutside(e: Event) {
     if (!(e.target instanceof Node && el.contains(e.target))) {
       closeMenu();
     }
   }
-  el.addEventListener('keydown', e => {
-    if (menu && e.key === 'Escape') {
+  /** (The focus is still in the report: a press here leaves it there.) */
+  function onEscape(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
       closeMenu();
     }
-  });
+  }
   const openMenu = (ask: Compared) => {
     menu = make('div', 'priors', {
       position: 'absolute',
@@ -186,6 +198,7 @@ export function createCompareStrip(
     );
     el.append(menu);
     doc.addEventListener('pointerdown', onOutside, true);
+    doc.addEventListener('keydown', onEscape, true);
   };
 
   let drawn = '';
@@ -202,10 +215,14 @@ export function createCompareStrip(
       foot.replaceChildren();
       return;
     }
-    const { ask, shown, key } = view;
+    const { ask, shown, strayed, key } = view;
+    // Its date, and that what stands above is not that exam while it is not.
+    const notYet = notYetWord(shown);
+    const date = `${ask.prior.date.toUpperCase()}${notYet ? ` (${notYet})` : ''}`;
+    const line = placeLine(shown, strayed);
     columns.replaceChildren(
       column('today', 'TODAY', TODAYS, ask.today),
-      column('prior', ask.prior.date.toUpperCase(), PRIORS, ask.prior)
+      column('prior', date, PRIORS, ask.prior)
     );
     const place = make(
       'span',
@@ -220,9 +237,9 @@ export function createCompareStrip(
         lineHeight: '15px',
         overflow: 'hidden',
       },
-      placeLine(shown)
+      line
     );
-    place.title = placeLine(shown);
+    place.title = line;
     place.setAttribute('role', 'status');
     const back = button(
       'return',

@@ -1155,7 +1155,7 @@ describe('F58: Hold / Back (29 Oct)', () => {
     await expect(d.backToPlace()).resolves.toBe(true);
     expect(d.getSnapshot()).toMatchObject({ requested: 'both', mode: 'both' });
     expect(told).toHaveLength(toldBefore);
-    expect(vp.adapter.restore).toHaveBeenCalledWith(vp.view, expect.any(Function));
+    expect(vp.adapter.restore).toHaveBeenCalledWith(vp.view, expect.any(Function), false);
     expect(
       (isl.handle as unknown as { returnToPlace: jest.Mock }).returnToPlace
     ).toHaveBeenCalledTimes(1);
@@ -1618,7 +1618,7 @@ describe('milestone 16, PR 1: a measured line, its image and the way back', () =
     expect(await a.onOpenImage({ ...line.image, sopInstanceUid: `${A}.4.9` })).toBe('shown');
     expect(f.order).toEqual(['capture', 'open', 'open']);
     expect(await a.onReturnFromImage()).toBe(true);
-    expect(f.viewerPlace.restore).toHaveBeenCalledWith({ grid: 'before' }, expect.any(Function));
+    expect(f.viewerPlace.restore).toHaveBeenCalledWith({ grid: 'before' }, expect.any(Function), false);
     expect(await a.onReturnFromImage()).toBe(false);
     expect(f.viewerPlace.restore).toHaveBeenCalledTimes(1);
   });

@@ -1,6 +1,7 @@
 import {
   asFarDown,
   likest,
+  notYetWord,
   placeLine,
   readCompared,
   weightingOf,
@@ -22,6 +23,7 @@ const image = (study: string, n = 5) => ({
 });
 const asked = (over: Record<string, unknown> = {}) => ({
   id: 'compare-1',
+  studyInstanceUid: A,
   today: {
     section: 'LIVER',
     note: null,
@@ -53,7 +55,8 @@ describe('readCompared', () => {
   });
   it('is none for another case, without a prior, or with the case itself as its prior', () => {
     const { prior } = asked();
-    expect(readCompared(asked(), P)).toBeNull();
+    expect(readCompared(asked(), '1.2.840.1.8')).toBeNull();
+    expect(readCompared({ ...asked(), studyInstanceUid: undefined }, A)).toBeNull();
     expect(readCompared(asked(), null)).toBeNull();
     for (const bad of [
       null,
@@ -167,19 +170,25 @@ describe('what is said of the images', () => {
       part: placeLine(shown({ reach: 'other-part' })),
       plane: placeLine(shown({ prior: ct({ plane: 'coronal' }) })),
       kind: placeLine(shown({ prior: ct({ kind: 'bone' }) })),
+      side: placeLine(shown({ reach: 'other-side' })),
+      untold: placeLine(shown({ reach: 'unknown' })),
+      strayed: placeLine(shown({ exact: true }), true),
       modality: placeLine(shown({ prior: ct({ modality: 'MR' }) })),
       none: placeLine(shown({ state: 'none', today: null, prior: null })),
       failed: placeLine(shown({ state: 'failed', today: null, prior: null })),
     };
     expect(lines).toEqual({
       opening: 'Opening that exam…',
-      exact: 'On the image that report’s record names for these words.',
-      same: 'About the same level. Roll the prior to line it up.',
+      exact: 'Opened on the image that report’s record names for these words.',
+      same: 'Opened at about the same level. Roll the prior to line it up.',
       range: 'That scan covers another range. Roll the prior to line it up.',
       part: 'That exam is of another part of the body. Roll the prior to line it up.',
       plane: 'That exam has no axial series: this one is coronal.',
       kind:
-        'That exam has no soft-tissue series: this one is bone. About the same level. Roll the prior to line it up.',
+        'That exam has no axial soft-tissue series: this one is bone. Opened at about the same level. Roll the prior to line it up.',
+      side: 'That exam is of the other side. Roll the prior to line it up.',
+      untold: 'Nothing in the images tells the level. Roll the prior to line it up.',
+      strayed: 'One of the two panes shows another exam now. Return, or compare again.',
       modality: 'That exam has no CT series: this is its MR.',
       none: 'That exam has no images here to compare.',
       failed: 'The images did not come up. Return, then compare again.',
@@ -188,11 +197,21 @@ describe('what is said of the images', () => {
       expect(line).not.toMatch(/match|regist|same finding|same lesion/i);
     }
   });
-  it('says nothing of the level of a single picture', () => {
+  it('says whose images stand above the prior’s words while they are not that exam’s', () => {
+    expect(notYetWord(null)).toBe('opening');
+    expect(notYetWord(shown())).toBeNull();
+    expect(notYetWord(shown({ state: 'none' }))).toBe('no images here');
+    expect(notYetWord(shown({ state: 'failed' }))).toBe('not opened');
+  });
+  it('says nothing of the level of a single picture, but that it is another part or the other side', () => {
     const film = { modality: 'XR', plane: null, kind: 'PA', thickness: null, images: 1 };
     expect(placeLine(shown({ today: film, prior: film }))).toBe('');
     expect(placeLine(shown({ today: film, prior: { ...film, kind: 'LATERAL' } }))).toBe(
       'That exam has no PA series: this one is LATERAL.'
     );
+    const at = (reach: PairShown['reach']) => placeLine(shown({ today: film, prior: film, reach }));
+    expect(at('unknown')).toBe('');
+    expect(at('other-part')).toBe('That exam is of another part of the body.');
+    expect(at('other-side')).toBe('That exam is of the other side.');
   });
 });

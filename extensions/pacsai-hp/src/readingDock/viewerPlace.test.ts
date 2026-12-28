@@ -309,6 +309,32 @@ describe('a held place, exactly as it was (milestone 19)', () => {
     expect(f.view).toMatchObject({ zoom: 9, idx: 1 });
   });
 
+  it('a roll, a press or a viewer key meanwhile is the reader’s: it is not put back a moment later', async () => {
+    document.body.innerHTML = '<div data-cy="viewport-grid"><canvas></canvas></div>';
+    const canvas = document.querySelector('canvas') as HTMLElement;
+    const f = viewer();
+    const held = f.place.capture();
+    void f.place.restore(held!);
+    await jest.advanceTimersByTimeAsync(150);
+    canvas.dispatchEvent(new Event('wheel', { bubbles: true }));
+    Object.assign(f.view, { idx: 11, zoom: 2 });
+    await flush();
+    expect(f.view).toMatchObject({ idx: 11, zoom: 2 });
+    // (the next one listens anew)
+    void f.place.restore(held!);
+    await flush();
+    expect(f.view).toMatchObject({ idx: 7, zoom: 1.4 });
+    document.body.innerHTML = '';
+  });
+
+  it('over a layout just put up, which the grid does not tell of yet: the held one goes up again', async () => {
+    const f = viewer();
+    const held = f.place.capture();
+    void f.place.restore(held!, () => true, true);
+    await flush();
+    expect(f.setLayout).toHaveBeenCalledTimes(1);
+  });
+
   it('forgets panes in the grids the viewer remembers, the held one in their place', () => {
     const f = viewer();
     const held = f.place.capture();

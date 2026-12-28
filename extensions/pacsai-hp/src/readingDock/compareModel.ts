@@ -7,7 +7,8 @@
  *
  * Nobody has confirmed that the two places are the same, so the panes are not linked, and what is known of the
  * level is said: the image the prior's own record names, else about the same level, else that the scans do not
- * cover the same. Never "matched" or "registered": nothing is.
+ * cover the same, or that nothing tells it. Of how they opened, so that it stays true as the reader rolls. Never
+ * "matched" or "registered": nothing is.
  */
 import type { ViewerImage } from './viewerPlace';
 
@@ -36,6 +37,8 @@ export interface ComparedPrior {
 export interface Compared {
   /** This comparison's own; told again with the same one, only its words are new. */
   id: string;
+  /** The case whose finding it is. */
+  studyInstanceUid: string;
   today: ComparedText & { image: ViewerImage | null };
   prior: ComparedPrior & ComparedText & { image: ViewerImage | null; report: boolean };
   /** The other priors it can be compared with. */
@@ -97,7 +100,7 @@ function readPrior(v: unknown): ComparedPrior | null {
 
 /** What the report asked, when it is a comparison of this case; else null. */
 export function readCompared(v: unknown, study: string | null): Compared | null {
-  if (!isObject(v) || typeof v.id !== 'string' || !ID.test(v.id) || !study) {
+  if (!isObject(v) || typeof v.id !== 'string' || !ID.test(v.id) || !study || v.studyInstanceUid !== study) {
     return null;
   }
   const prior = readPrior(v.prior);
@@ -106,6 +109,7 @@ export function readCompared(v: unknown, study: string | null): Compared | null 
   }
   return {
     id: v.id,
+    studyInstanceUid: study,
     today: { ...readText(v.today), image: readImage(v.today.image, study) },
     prior: {
       ...prior,
@@ -126,10 +130,11 @@ export interface SeriesFacts {
   /** What it is of its modality: a CT's kernel, an MR's weighting, a radiograph's view; '' unknown. */
   kind: string;
   thickness: number | null;
+  /** How many images there are to roll through. */
   images: number;
 }
 
-/** An MR series' weighting, by its description (as hpCompareMRBrain tells them). */
+/** An MR series' weighting, by its description; '' where it does not say. */
 export function weightingOf(description: string): string {
   const said = description.toLowerCase();
   const has = (...words: string[]) => words.some(w => said.includes(w));
@@ -154,18 +159,25 @@ export function weightingOf(description: string): string {
   return has('t1', 'mprage', 'vibe', 'bravo') ? 't1' : '';
 }
 
+/** How far apart two series are: by modality, then plane, kind and thickness; last the fuller one. */
+const apart = (today: SeriesFacts, f: SeriesFacts): number[] => [
+  Number(f.modality !== today.modality),
+  Number(f.plane !== today.plane),
+  Number(f.kind !== today.kind),
+  today.thickness === null || f.thickness === null ? 0 : Math.abs(f.thickness - today.thickness),
+  -f.images,
+];
+/** Whether no other series could be more like today's. */
+export const asLikeAsCanBe = (today: SeriesFacts, f: SeriesFacts): boolean =>
+  apart(today, f)
+    .slice(0, -1)
+    .every(v => v < 0.01);
+
 /** The one of these most like today's: of its modality, then in its plane, of its kind, as thick, the fullest. */
 export function likest<S extends { facts: SeriesFacts }>(today: SeriesFacts, from: readonly S[]): S | null {
-  const apart = ({ facts: f }: S): number[] => [
-    Number(f.modality !== today.modality),
-    Number(f.plane !== today.plane),
-    Number(f.kind !== today.kind),
-    today.thickness === null || f.thickness === null ? 0 : Math.abs(f.thickness - today.thickness),
-    -f.images,
-  ];
   return (
     [...from].sort((a, b) => {
-      const [x, y] = [apart(a), apart(b)];
+      const [x, y] = [apart(today, a.facts), apart(today, b.facts)];
       const at = x.findIndex((v, i) => Math.abs(v - y[i]) > 0.01);
       return at < 0 ? 0 : x[at] - y[at];
     })[0] ?? null
@@ -186,12 +198,13 @@ export const SAME_REACH = 0.8;
 export interface PairShown {
   /** 'none': no images of that exam here; 'failed': they did not come up. */
   state: 'up' | 'none' | 'failed';
-  /** The prior's pane is on the very image its report's record names. */
+  /** The prior's pane opened on the very image its report's record names. */
   exact: boolean;
   today: SeriesFacts | null;
   prior: SeriesFacts | null;
-  /** Another part of the body, or one scan much shorter than the other. */
-  reach: 'same' | 'other-part' | 'other-range';
+  /** Another part of the body, the other side, or one scan much shorter than the other; 'unknown': nothing in the
+   *  images tells their level (ultrasound, a radiograph, a clip). */
+  reach: 'same' | 'other-part' | 'other-side' | 'other-range' | 'unknown';
 }
 
 const KINDS: Readonly<Record<string, string>> = {
@@ -207,12 +220,25 @@ const KINDS: Readonly<Record<string, string>> = {
   t1: 'T1',
 };
 const kindOf = (f: SeriesFacts) => KINDS[f.kind] ?? f.kind;
-const LINE_IT_UP = 'Roll the prior to line it up.';
+const REACHES: Readonly<Record<PairShown['reach'], string>> = {
+  same: 'Opened at about the same level.',
+  'other-part': 'That exam is of another part of the body.',
+  'other-side': 'That exam is of the other side.',
+  'other-range': 'That scan covers another range.',
+  unknown: 'Nothing in the images tells the level.',
+};
 
-/** What is known of the images, in a line. */
-export function placeLine(shown: PairShown | null): string {
+/** Why the images above a prior's words are not (yet) that exam's; null: they are. */
+export const notYetWord = (shown: PairShown | null): string | null =>
+  !shown ? 'opening' : { up: null, none: 'no images here', failed: 'not opened' }[shown.state];
+
+/** What is known of the images, in a line. `strayed`: a pane shows another exam than it was opened with. */
+export function placeLine(shown: PairShown | null, strayed = false): string {
   if (!shown) {
     return 'Opening that exam…';
+  }
+  if (strayed) {
+    return 'One of the two panes shows another exam now. Return, or compare again.';
   }
   if (shown.state === 'none') {
     return 'That exam has no images here to compare.';
@@ -222,7 +248,7 @@ export function placeLine(shown: PairShown | null): string {
   }
   const { today, prior } = shown;
   if (shown.exact) {
-    return 'On the image that report’s record names for these words.';
+    return 'Opened on the image that report’s record names for these words.';
   }
   if (!today || !prior || today.modality !== prior.modality) {
     return `That exam has no ${today?.modality ?? 'such'} series: this is its ${prior?.modality ?? 'first'}.`;
@@ -230,18 +256,19 @@ export function placeLine(shown: PairShown | null): string {
   if (today.plane && prior.plane && today.plane !== prior.plane) {
     return `That exam has no ${today.plane} series: this one is ${prior.plane}.`;
   }
+  // (none of that kind in this plane: it may have one in another)
+  const plane = today.plane ? `${today.plane} ` : '';
   const kind =
     today.kind && prior.kind && today.kind !== prior.kind
-      ? `That exam has no ${kindOf(today)} series: this one is ${kindOf(prior)}. `
+      ? `That exam has no ${plane}${kindOf(today)} series: this one is ${kindOf(prior)}.`
       : '';
-  if (prior.images < 2) {
-    return kind.trim();
-  }
-  if (shown.reach === 'other-part') {
-    return `${kind}That exam is of another part of the body. ${LINE_IT_UP}`;
-  }
-  if (shown.reach === 'other-range') {
-    return `${kind}That scan covers another range. ${LINE_IT_UP}`;
-  }
-  return `${kind}About the same level. ${LINE_IT_UP}`;
+  const rolls = prior.images > 1;
+  const told = shown.reach === 'other-part' || shown.reach === 'other-side';
+  return [
+    kind,
+    rolls || told ? REACHES[shown.reach] : '',
+    rolls ? 'Roll the prior to line it up.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 }

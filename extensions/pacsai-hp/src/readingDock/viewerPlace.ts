@@ -40,9 +40,11 @@
  *
  * Rev 11 milestone 19, PR 1 (28 Dec 2026; F108, "an exact Return"): a held place also has which layout
  * it was and whose prior it hung (`HangingPlace`, arrange/hangingPlace.ts), each pane's flip and
- * inversion, and the links the reader turned on (one window for all panes), none of which came back.
+ * inversion, and the links the reader turned on, none of which came back. What the reader does on the
+ * images while they are put back stands.
  * What puts two studies beside each other for one finding is comparePair.ts.
  */
+import { classifyInteraction } from '../arrange/lateArrivals';
 import { placedByCode } from '../sync/placedByCode';
 import { seriesLabel, type SeriesSeen } from './placeModel';
 
@@ -50,7 +52,10 @@ interface GridViewport {
   viewportId: string;
   positionId?: string;
   displaySetInstanceUIDs?: string[];
-  viewportOptions?: { syncGroups?: ReadonlyArray<string | { id?: string; type?: string }> };
+  viewportOptions?: {
+    syncGroups?: ReadonlyArray<string | { id?: string; type?: string }>;
+    presentationIds?: unknown;
+  };
   [k: string]: unknown;
 }
 interface GridState {
@@ -71,6 +76,8 @@ interface CsViewport {
   getProperties?: () => { voiRange?: VoiRange; invert?: boolean } | undefined;
   setProperties?: (properties: unknown) => void;
   getCurrentImageIdIndex?: () => number;
+  /** The slice a stack is on its way to. */
+  getTargetImageIdIndex?: () => number;
   getCurrentImageId?: () => string | undefined;
   getImageIds?: () => string[];
   /** A stack viewport's (a volume one has none). */
@@ -375,9 +382,14 @@ export interface ViewerPlace {
   /** Milestone 16: brings this image on screen: 'shown' once it is there, 'gone' when it is no longer
    *  here. It stops ('failed') as soon as `stillWanted` says no (Return pressed, another case). */
   openImage: (image: ViewerImage, stillWanted?: () => boolean) => Promise<OpenedImage>;
-  /** Puts the held images back; the series that could not be (no longer in the study). Milestone 19:
-   *  it stops as soon as `stillWanted` says no. */
-  restore: (held: HeldView, stillWanted?: () => boolean) => Promise<{ missing: string[] }>;
+  /** Puts the held images back; the series that could not be (no longer in the study). Milestone 19: it stops as
+   *  soon as `stillWanted` says no. `over`: the layout is put up even where the grid still reads as held (the
+   *  viewer's own state follows a layout just put up one render later). */
+  restore: (
+    held: HeldView,
+    stillWanted?: () => boolean,
+    over?: boolean
+  ) => Promise<{ missing: string[] }>;
   /** The study's series now (all studies' when none is named). */
   series: (studyInstanceUid: string | null) => SeriesSeen[];
   /** Milestone 19: no grid the viewer remembers has these panes any more; the held one stands in. */
@@ -407,12 +419,21 @@ const rangeOf = (r: VoiRange | undefined): VoiRange | null =>
     ? { lower: r.lower, upper: r.upper }
     : null;
 
-const sleep = (win: Window, ms: number) =>
+export const sleep = (win: Window, ms: number) =>
   new Promise<void>(resolve => win.setTimeout(resolve, ms));
 
 const flippedOf = (cs: CsViewport): [boolean, boolean] => {
   const camera = cs.getCamera?.();
   return [camera?.flipHorizontal === true, camera?.flipVertical === true];
+};
+
+/** The imageId of an image among a viewport's own, or null. */
+export const imageIdIn = (cs: CsViewport, ds: DisplaySetLike, image: ViewerImage): string | null => {
+  const own = instancesOf(ds).find(i => i?.SOPInstanceUID === image.sopInstanceUid)?.imageId;
+  const ids = (cs.getImageIds?.() ?? []).filter(
+    id => id === own || sopInstanceOf(id) === image.sopInstanceUid
+  );
+  return ids.find(id => frameOf(id) === image.frame) ?? (ids.length === 1 ? ids[0] : null);
 };
 
 /** The scroll links, which sync/initScrollSyncBinding.ts binds from the layout by itself. */
@@ -673,9 +694,25 @@ export function createViewerPlace(
     }
   };
 
-  const restore = async (
+  const restore: ViewerPlace['restore'] = async (held, stillWanted = () => true, over = false) => {
+    // Milestone 19: what the reader does on the images meanwhile stands: the later looks leave them alone.
+    let theirs = false;
+    const act = (e: Event) => {
+      theirs ||= classifyInteraction(e) !== null;
+    };
+    const ACTS = ['wheel', 'pointerdown', 'keydown'] as const;
+    ACTS.forEach(type => win.addEventListener(type, act, { capture: true, passive: true }));
+    try {
+      return await putBack(held, stillWanted, over, () => theirs);
+    } finally {
+      ACTS.forEach(type => win.removeEventListener(type, act, { capture: true }));
+    }
+  };
+  const putBack = async (
     held: HeldView,
-    stillWanted: () => boolean = () => true
+    stillWanted: () => boolean,
+    over: boolean,
+    theirs: () => boolean
   ): Promise<{ missing: string[] }> => {
     const s = services();
     if (!s) {
@@ -702,6 +739,7 @@ export function createViewerPlace(
     const nowViewports = [...now.viewports.values()];
     const sameGrid =
       !hungAgain &&
+      !over &&
       now.layout.numRows === held.grid.layout.numRows &&
       now.layout.numCols === held.grid.layout.numCols &&
       held.viewports.every(v => {
@@ -763,8 +801,9 @@ export function createViewerPlace(
       }
     }
     // OHIF's own remembered view can land after the held one: checked once more.
+    const untouched = () => stillWanted() && !theirs();
     await sleep(win, VIEW_SETTLE_MS);
-    for (const v of stillWanted() ? toApply : []) {
+    for (const v of untouched() ? toApply : []) {
       const cs = csOf(s, v.viewportId);
       const view = v.view as NonNullable<HeldViewport['view']>;
       if (cs && ready.has(v.viewportId) && !showsView(cs, view)) {
@@ -776,7 +815,7 @@ export function createViewerPlace(
     // Milestone 7: and once more, later, for the zoom and pan alone, where the
     // slice and window are still the held ones (nothing the reader did since).
     await sleep(win, VIEW_LATE_SETTLE_MS);
-    for (const v of stillWanted() ? toApply : []) {
+    for (const v of untouched() ? toApply : []) {
       const cs = csOf(s, v.viewportId);
       const view = v.view as NonNullable<HeldViewport['view']>;
       if (
@@ -788,7 +827,7 @@ export function createViewerPlace(
         applyPresentation(cs, view);
       }
     }
-    if (!sameGrid && stillWanted()) {
+    if (!sameGrid && untouched()) {
       activate(s, held.grid.activeViewportId);
     }
     return { missing: missing.map(v => v.series) };
@@ -1073,15 +1112,6 @@ export function createViewerPlace(
       /* not found */
     }
     return null;
-  };
-
-  /** The imageId of an image among a viewport's own, or null. */
-  const imageIdIn = (cs: CsViewport, ds: DisplaySetLike, image: ViewerImage): string | null => {
-    const own = instancesOf(ds).find(i => i?.SOPInstanceUID === image.sopInstanceUid)?.imageId;
-    const ids = (cs.getImageIds?.() ?? []).filter(
-      id => id === own || sopInstanceOf(id) === image.sopInstanceUid
-    );
-    return ids.find(id => frameOf(id) === image.frame) ?? (ids.length === 1 ? ids[0] : null);
   };
 
   /** The reference that takes a viewport to an image: the image itself in a stack; in a volume

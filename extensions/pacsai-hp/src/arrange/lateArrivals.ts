@@ -16,6 +16,8 @@
  * as before.
  */
 
+import { isOnlyCompared } from '../priors/roleRegistry';
+
 /** What set the latch: input on the images, the rail or a tool, or a layout the reader chose. */
 export type LatchReason = 'scroll' | 'images' | 'series' | 'tool' | 'keys' | 'browsing' | 'arrange';
 
@@ -55,6 +57,7 @@ export interface LateCounts {
 
 type DisplaySetLike = {
   displaySetInstanceUID?: string;
+  StudyInstanceUID?: string;
   isAllInOne?: boolean;
   numImageFrames?: number;
   unsupported?: boolean;
@@ -113,7 +116,8 @@ function runHeld(run: () => void): void {
 
 // ---- the images the layout on screen was hung with ------------------------
 
-/** The display sets that are images: no all-in-one composite, no shell, no frameless set (SR). */
+/** The display sets that are images the layouts hang: no all-in-one composite, no shell, no frameless set (SR), and
+ *  (milestone 19) none of an exam loaded only to be compared. */
 function imageUIDs(sets: ReadonlyArray<DisplaySetLike>): string[] {
   return sets
     .filter(
@@ -121,7 +125,8 @@ function imageUIDs(sets: ReadonlyArray<DisplaySetLike>): string[] {
         !!ds?.displaySetInstanceUID &&
         ds.isAllInOne !== true &&
         ds.unsupported !== true &&
-        (ds.numImageFrames ?? 0) > 0
+        (ds.numImageFrames ?? 0) > 0 &&
+        !isOnlyCompared(ds.StudyInstanceUID)
     )
     .map(ds => ds.displaySetInstanceUID as string);
 }

@@ -3,6 +3,7 @@ import { requestDisplaySetCreationForStudy } from '@ohif/extension-default';
 import {
   getPriorUIDs,
   getSiblingUIDs,
+  noteLoadedToCompare,
   setComparisonRoles,
 } from './roleRegistry';
 import { pinCase } from './pinCase';
@@ -252,20 +253,29 @@ export function configurePriorSwitching(next: {
 
 /**
  * Rev 11 milestone 19 (F108): on a pane of "Compare this finding" the switcher changes the prior of
- * that comparison, in place, and the layout keeps its own. The reading window hands this in (session.ts).
+ * that comparison, in place, and the layout keeps its own (readingDock/compareHost.ts hands this in).
  */
 let compareWith: ((studyInstanceUID: string) => boolean) | null = null;
 export function setComparedSwitch(next: ((studyInstanceUID: string) => boolean) | null): void {
   compareWith = next;
 }
 
-/** Milestone 19: a study's list of series, asked for if it is not here; nothing is hung. */
-export async function loadStudySeries(studyInstanceUID: string): Promise<void> {
+/** Milestone 19: a study's series, asked for where none is here; nothing is hung. True once all have come, false where
+ *  it did not ask. */
+export async function loadStudySeries(studyInstanceUID: string): Promise<boolean> {
   const [dataSource] = managers?.extensionManager.getActiveDataSource() ?? [];
   const displaySetService = managers?.servicesManager?.services?.displaySetService;
-  if (dataSource && displaySetService) {
-    await requestDisplaySetCreationForStudy(dataSource, displaySetService, studyInstanceUID, false);
+  if (!dataSource || !displaySetService) {
+    return false;
   }
+  noteLoadedToCompare(studyInstanceUID);
+  const came = await requestDisplaySetCreationForStudy(
+    dataSource,
+    displaySetService,
+    studyInstanceUID,
+    false
+  );
+  return came !== undefined;
 }
 
 /** Switch the compared prior from the UI (the on-image prior switcher). */

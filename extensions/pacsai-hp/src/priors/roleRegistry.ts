@@ -116,6 +116,7 @@ export function clearComparisonRoles(): void {
   priorUIDs = new Set();
   siblingUIDs = new Set();
   comparedPrior = null;
+  loadedToCompare.clear();
   setSessionStudies([]);
   setAvailablePriors([]);
 }
@@ -158,9 +159,16 @@ export function setComparedPrior(studyInstanceUID: string | null): void {
   priorListeners.forEach(cb => cb());
 }
 
-export function getComparedPrior(): string | null {
-  return comparedPrior;
-}
+/** Exams loaded only to be compared: no layout hangs them, so their images are no reason to update one. */
+const loadedToCompare = new Set<string>();
+export const noteLoadedToCompare = (studyInstanceUID: string): void => {
+  loadedToCompare.add(studyInstanceUID);
+};
+export const isOnlyCompared = (studyInstanceUID: string | undefined): boolean =>
+  !!studyInstanceUID &&
+  loadedToCompare.has(studyInstanceUID) &&
+  !priorUIDs.has(studyInstanceUID) &&
+  !siblingUIDs.has(studyInstanceUID);
 
 /** A study's role as the reader sees it: its comparison role, or a prior while it is compared. */
 export function getShownRole(

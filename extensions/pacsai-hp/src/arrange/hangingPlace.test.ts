@@ -101,6 +101,16 @@ describe('the layout a place was held in', () => {
     expect(storedBrowsingMode()).toBe(stored);
   });
 
+  it("held before the case's prior was found: that prior is not taken off the pages", () => {
+    setComparisonRoles({ priors: [], siblings: [] });
+    const held = hangingPlace.now();
+    setComparisonRoles({ priors: ['P1'], siblings: [] });
+    at.stageIndex = 0;
+    expect(hangingPlace.back(held)).toBe(false);
+    expect(getPriorUIDs()).toEqual(['P1']);
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("is not put over another study of the session: that one's layout stays", () => {
     const held = hangingPlace.now();
     Object.assign(at, { activeStudyUID: 'B', stageIndex: 0 });

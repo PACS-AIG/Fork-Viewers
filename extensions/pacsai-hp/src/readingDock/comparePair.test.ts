@@ -24,6 +24,13 @@ interface SeriesOptions {
   description?: string;
   unsupported?: boolean;
   allInOne?: boolean;
+  /** Numbered from the other end. */
+  upwards?: boolean;
+  /** No instance says where it is (an ultrasound). */
+  placeless?: boolean;
+  side?: 'L' | 'R';
+  /** One instance of this many frames. */
+  frames?: number;
 }
 const series = (study: string, number: number, o: SeriesOptions) => {
   const { n, step = 3, orientation = AXIAL, kernel = 'B30f', exam = 'CT ABDOMEN' } = o;
@@ -33,8 +40,14 @@ const series = (study: string, number: number, o: SeriesOptions) => {
     SeriesInstanceUID: uid,
     InstanceNumber: i + 1,
     imageId: `wadors:/studies/${study}/series/${uid}/instances/${uid}.${i + 1}/frames/1`,
-    ImageOrientationPatient: orientation,
-    ImagePositionPatient: orientation === AXIAL ? [0, 0, -i * step] : [0, i * step, 0],
+    ...(o.side ? { Laterality: o.side } : {}),
+    ...(o.placeless
+      ? {}
+      : {
+          ImageOrientationPatient: orientation,
+          ImagePositionPatient:
+            orientation === AXIAL ? [0, 0, (o.upwards ? i - n : -i) * step] : [0, i * step, 0],
+        }),
     SliceThickness: step,
     ConvolutionKernel: kernel,
     StudyDescription: exam,
@@ -46,7 +59,7 @@ const series = (study: string, number: number, o: SeriesOptions) => {
     SeriesNumber: number,
     SeriesDescription: o.description ?? '',
     Modality: o.modality ?? 'CT',
-    numImageFrames: n,
+    numImageFrames: o.frames ?? n,
     unsupported: o.unsupported === true,
     isAllInOne: o.allInOne === true,
     images: instances,
@@ -54,6 +67,10 @@ const series = (study: string, number: number, o: SeriesOptions) => {
   };
 };
 type Series = ReturnType<typeof series>;
+const idsOf = (d: Series): string[] =>
+  d.instances.length === 1
+    ? Array.from({ length: d.numImageFrames }, (_, k) => `${d.instances[0].imageId.slice(0, -1)}${k + 1}`)
+    : d.instances.map(i => i.imageId);
 
 function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: number }>) {
   const views = new Map<string, { index: number; voiRange?: { lower: number; upper: number } }>();
@@ -100,11 +117,15 @@ function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: n
         );
         return view && ds
           ? {
-              getImageIds: () => ds.instances.map(i => i.imageId),
+              getImageIds: () => idsOf(ds),
               getCurrentImageIdIndex: () => view.index,
-              getCurrentImageId: () => ds.instances[view.index]?.imageId,
-              setImageIdIndex: (i: number) => {
-                view.index = i;
+              getCurrentImageId: () => idsOf(ds)[view.index],
+              // (as a roll: a stack moved by its index alone keeps its scroll bar and its next roll behind)
+              setImageIdIndex: () => {
+                throw new Error('not by its index');
+              },
+              setViewReference: ({ referencedImageId }: { referencedImageId: string }) => {
+                view.index = idsOf(ds).indexOf(referencedImageId);
               },
               getProperties: () => ({ voiRange: view.voiRange }),
               render: () => undefined,
@@ -117,8 +138,14 @@ function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: n
       getDisplaySetByUID: (uid: string) => sets.find(d => d.displaySetInstanceUID === uid),
     },
   };
-  const load = jest.fn(async () => undefined as unknown);
-  const pair = createComparePair(() => services as never, window, load);
+  const load = jest.fn(async () => false);
+  // the studies all of whose series have come
+  const come = new Set([A, P]);
+  const onHang = jest.fn();
+  const pair = createComparePair(() => services as never, window, {
+    load,
+    loaded: study => come.has(study),
+  });
   const image = (d: Series, i: number): ViewerImage => ({
     studyInstanceUid: d.StudyInstanceUID,
     seriesInstanceUid: d.SeriesInstanceUID,
@@ -129,9 +156,9 @@ function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: n
   });
   const show = async (over: Partial<PairAsk> = {}, wanted: () => boolean = () => true) => {
     let ended = false;
-    const done = pair.show({ study: A, today: [], priorStudy: P, prior: null, ...over }, wanted);
+    const done = pair.show({ study: A, today: [], priorStudy: P, prior: null, ...over }, wanted, onHang);
     void done.then(() => (ended = true));
-    for (let i = 0; i < 400 && !ended; i++) {
+    for (let i = 0; i < 1600 && !ended; i++) {
       await jest.advanceTimersByTimeAsync(50);
     }
     return done;
@@ -140,7 +167,7 @@ function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: n
     const vp = state.viewports.get(id);
     return vp ? [vp.displaySetInstanceUIDs?.[0], views.get(id)?.index] : null;
   };
-  return { services, state, layouts, views, pair, load, image, show, at };
+  return { services, state, layouts, views, pair, load, come, onHang, image, show, at };
 }
 
 beforeEach(() => jest.useFakeTimers());
@@ -219,6 +246,18 @@ describe('the two panes', () => {
     expect(new Set(names).size).toBe(4);
   });
 
+  it('beside another prior, today’s pane keeps its view and the slice the reader has it on', async () => {
+    const other = series('1.2.840.1.3', 1, { n: 30, step: 5 });
+    const f = fakeViewer([...ALL, other], OPEN);
+    f.come.add('1.2.840.1.3');
+    await f.show({ today: [f.image(axial, 30)] });
+    await f.show({ today: [f.image(axial, 44)], priorStudy: '1.2.840.1.3' });
+    const [first, second] = f.layouts.map(l => l.viewports.map(x => x.viewportOptions.presentationIds));
+    expect(second[0]).toEqual(first[0]);
+    expect(second[1]).not.toEqual(first[1]);
+    expect(f.at(TODAY)?.[1]).toBe(44);
+  });
+
   it('for another finding on the same two series, moves the slices and hangs nothing again', async () => {
     const f = fakeViewer(ALL, OPEN);
     await f.show({ today: [f.image(axial, 30)] });
@@ -247,20 +286,137 @@ describe('what is said of them', () => {
   });
 });
 
+describe('the level, as far as the images tell it', () => {
+  it('goes by where the scans begin, not by their numbers: one numbered from the other end', async () => {
+    const f = fakeViewer([axial, series(P, 1, { n: 36, step: 5, upwards: true })], OPEN);
+    const shown = await f.show({ today: [f.image(axial, 10)] });
+    expect(shown.reach).toBe('same');
+    expect(f.at(PRIOR)?.[1]).toBe(29); // (36 - 1 - 6, as the like series numbered the same way opens on 6)
+  });
+  it('is not told by an ultrasound’s pictures, nor by a clip’s frames', async () => {
+    const us = (study: string, n: number, frames?: number) =>
+      series(study, 1, { n, placeless: true, modality: 'US', exam: 'US PROBE', frames });
+    const pictures = us(A, 40);
+    const f = fakeViewer([pictures, us(P, 30)], OPEN);
+    expect((await f.show({ today: [f.image(pictures, 20)] })).reach).toBe('unknown');
+    const clip = us(A, 1, 40);
+    const g = fakeViewer([clip, us(P, 1, 200)], OPEN);
+    const shown = await g.show({ today: [{ ...g.image(clip, 0), frame: 20 }] });
+    expect(shown).toMatchObject({ reach: 'unknown', today: { images: 40 }, prior: { images: 200 } });
+    expect([g.at(TODAY)?.[1], g.at(PRIOR)?.[1]]).toEqual([19, 97]);
+  });
+  it('and the other side is said to be the other side', async () => {
+    const knee = { n: 1, modality: 'DX', exam: 'XR KNEE', placeless: true } as const;
+    const left = series(A, 1, { ...knee, side: 'L' });
+    const f = fakeViewer([left, series(P, 1, { ...knee, side: 'R' })], OPEN);
+    expect((await f.show({ today: [f.image(left, 0)] })).reach).toBe('other-side');
+    const g = fakeViewer([left, series(P, 1, { ...knee, side: 'L' })], OPEN);
+    expect((await g.show({ today: [g.image(left, 0)] })).reach).toBe('unknown');
+  });
+});
+
+describe('what the reader does with the panes', () => {
+  it('another exam put in one of them is noticed; another series of its own exam is not', async () => {
+    const f = fakeViewer(ALL, OPEN);
+    await f.show({ today: [f.image(axial, 30)] });
+    expect(f.pair.strayed()).toBe(false);
+    f.state.viewports.get(PRIOR)!.displaySetInstanceUIDs = [priorCoronal.displaySetInstanceUID];
+    expect(f.pair.strayed()).toBe(false);
+    f.state.viewports.get(PRIOR)!.displaySetInstanceUIDs = [coronal.displaySetInstanceUID];
+    expect(f.pair.strayed()).toBe(true);
+  });
+  it('another layout before their images came: it does not go on waiting for them', async () => {
+    const f = fakeViewer(ALL, OPEN);
+    f.services.cornerstoneViewportService.getCornerstoneViewport = () => null;
+    const asked = Date.now();
+    setTimeout(() => {
+      f.state.viewports = new Map();
+    }, 400);
+    await f.show({ today: [f.image(axial, 30)] });
+    expect(Date.now() - asked).toBeLessThan(1000);
+    expect(f.pair.onScreen()).toBe(false);
+  });
+});
+
 describe('a prior that is not here yet, or has nothing to show', () => {
-  it('is asked for, and hung once its series are here', async () => {
+  /** A viewer whose prior comes series by series, each so many milliseconds after it is asked for; then all is told. */
+  const comes = (later: Array<[number, Series]>, told: number | null, fails = false, flagged = true) => {
     const sets = [axial];
     const f = fakeViewer(sets, { 'vp-0': OPEN['vp-0'] });
-    f.load.mockImplementation(async () => {
-      const shell = series(P, 1, { n: 36, step: 5, unsupported: true });
-      sets.push(shell);
-      setTimeout(() => (shell.unsupported = false), 700);
-      return undefined;
-    });
+    f.come.delete(P);
+    f.load.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          later.forEach(([ms, d]) => setTimeout(() => sets.push(d), ms));
+          if (told !== null) {
+            setTimeout(() => {
+              if (!fails && flagged) {
+                f.come.add(P);
+              }
+              if (fails) {
+                reject(new Error('no'));
+              } else {
+                resolve(true);
+              }
+            }, told);
+          }
+        })
+    );
+    return f;
+  };
+  const coronal = series(P, 4, { n: 40, orientation: CORONAL });
+  const thick = series(P, 1, { n: 36, step: 5 });
+
+  it('is asked for, and hung once its series are here, however long the archive takes', async () => {
+    const f = comes([[41_000, thick]], 41_000);
     const shown = await f.show({ today: [f.image(axial, 30)] });
     expect(f.load).toHaveBeenCalledWith(P);
     expect(shown.state).toBe('up');
     expect(f.at(PRIOR)).toEqual([`ds-${P}.1`, 18]);
+    expect(f.onHang.mock.calls).toEqual([[true]]);
+  });
+  it('is not taken by the first of its series to come: the axial, though the coronal was here before it', async () => {
+    const f = comes(
+      [
+        [200, coronal],
+        [1900, thick],
+      ],
+      2000
+    );
+    await f.show({ today: [f.image(axial, 30)] });
+    expect(f.at(PRIOR)?.[0]).toBe(`ds-${P}.1`);
+  });
+  it('is hung at once where nothing could be more like: the rest may still be on its way', async () => {
+    const f = comes([[200, series(P, 1, { n: 36, step: 3 })]], null);
+    const shown = await f.show({ today: [f.image(axial, 30)] });
+    expect(shown.state).toBe('up');
+  });
+  it('waits for the series that holds the image its record names', async () => {
+    const f = comes(
+      [
+        [200, series(P, 1, { n: 36, step: 3 })],
+        [2500, coronal],
+      ],
+      6000
+    );
+    const shown = await f.show({ today: [f.image(axial, 30)], prior: f.image(coronal, 7) });
+    expect(shown.exact).toBe(true);
+    expect(f.at(PRIOR)).toEqual([`ds-${P}.4`, 7]);
+  });
+  it('of which the archive has nothing: said as soon as it says so', async () => {
+    const f = comes([], 900, false, false);
+    const at = Date.now();
+    expect((await f.show({ today: [f.image(axial, 30)] })).state).toBe('none');
+    expect(Date.now() - at).toBeLessThan(1200);
+  });
+  it('that could not be read is not said to have no images; what of it came is shown', async () => {
+    expect((await comes([], 500, true).show()).state).toBe('failed');
+    const f = comes([[300, coronal]], 500, true);
+    expect((await f.show({ today: [f.image(axial, 30)] })).state).toBe('up');
+    // and the next finding does not wait for it again
+    const at = Date.now();
+    await f.show({ today: [f.image(axial, 12)] });
+    expect(Date.now() - at).toBeLessThan(200);
   });
   it('says there are no images, and leaves the layout: none in the archive, a scout alone, or a report', async () => {
     const scout = series(P, 9, { n: 1, description: 'TOPOGRAM' });

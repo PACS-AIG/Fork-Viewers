@@ -12,6 +12,7 @@ import { getImageKernel } from '../utils/getImageKernel';
 import { getImagePlane } from '../utils/getImagePlane';
 import {
   asFarDown,
+  asLikeAsCanBe,
   COMPARE_PANES,
   likest,
   SAME_REACH,
@@ -20,10 +21,10 @@ import {
   type SeriesFacts,
 } from './compareModel';
 import {
-  frameOf,
+  imageIdIn,
   instancesOf,
   planeOf,
-  sopInstanceOf,
+  sleep,
   VIEW_READY_MS,
   type DisplaySetLike,
   type ViewerImage,
@@ -42,29 +43,56 @@ export interface PairAsk {
 }
 
 export interface ComparePair {
-  /** Puts the two up; stops as soon as `stillWanted` says no. */
-  show: (ask: PairAsk, stillWanted: () => boolean) => Promise<PairShown>;
+  /** Puts the two up; stops as soon as `stillWanted` says no. `onHang`, just before: whether that exam had to be
+   *  waited for, and the reader may have gone on meanwhile. */
+  show: (
+    ask: PairAsk,
+    stillWanted: () => boolean,
+    onHang: (waited: boolean) => void
+  ) => Promise<PairShown>;
   /** Whether either of its panes is on screen (one of them made large, too). */
   onScreen: () => boolean;
+  /** Whether one of them shows another exam than it was hung with (the reader has put another series there). */
+  strayed: () => boolean;
   /** The prior's pane to the image its record names, the words having come after the pictures: not once the
    *  reader has rolled it. Null: left as it is. */
   toNamed: (image: ViewerImage) => PairShown | null;
 }
 
-type Series = DisplaySetLike & { isAllInOne?: boolean; unsupported?: boolean };
+/** The studies of the archive, as this asks for them (priors/selectPrior.ts, OHIF's store). */
+export interface StudyLoad {
+  /** Asks for a study's series where none is here: true once all have come, false where it did not ask. */
+  load: (study: string) => Promise<boolean>;
+  /** All of its series have come. (Not told of a study without any.) */
+  loaded: (study: string) => boolean;
+}
+
+type Series = DisplaySetLike & {
+  isAllInOne?: boolean;
+  unsupported?: boolean;
+  numImageFrames?: number;
+};
 
 export function createComparePair(
   services: () => ViewerServices | null,
   win: Window,
-  /** Asks for a study's list of series; resolves once it is here (or cannot be). */
-  load: (study: string) => Promise<unknown>
+  studies: StudyLoad
 ): ComparePair {
   /** Each hang of the pair keeps its panes' views under a name of its own. */
   let hangs = 0;
-  /** What was hung last, and the slice the prior's pane was put on. */
-  let last: { shown: PairShown; prior: DisplaySetLike; index: number } | null = null;
+  /** What was hung last: its two exams, and the slice the prior's pane was put on. */
+  let last: {
+    shown: PairShown;
+    exams: readonly string[];
+    prior: DisplaySetLike;
+    index: number;
+  } | null = null;
+  /** Studies all of whose series have come, as far as this asked for them; and those one of whose series could not
+   *  be read, so that what came is all there is. */
+  const whole = new Set<string>();
+  const inPart = new Set<string>();
+  const complete = (study: string) => whole.has(study) || studies.loaded(study);
 
-  const sleep = (ms: number) => new Promise<void>(resolve => win.setTimeout(resolve, ms));
   const csOf = (s: ViewerServices, viewportId: string) =>
     s.cornerstoneViewportService.getCornerstoneViewport(viewportId) ?? null;
   const setsOf = (s: ViewerServices, study: string): Series[] =>
@@ -102,52 +130,134 @@ export function createComparePair(
             ? weightingOf(said)
             : String(at?.ViewPosition ?? ''),
       thickness: Number.isFinite(thickness) && thickness > 0 ? thickness : null,
-      images: instancesOf(d).length,
+      images: rollOf(d).length,
     };
   };
 
-  /** How far a series reaches along its slices, in millimetres (0: it does not say). */
-  const reachOf = (d: DisplaySetLike): number => {
+  /** A series' images as they roll: one of each instance, or the frames of its only one. */
+  const rollOf = (d: DisplaySetLike): Array<Pick<ViewerImage, 'sopInstanceUid' | 'frame'>> => {
+    const all = instancesOf(d);
+    const frames = all.length === 1 ? Number((d as Series).numImageFrames) || 1 : 1;
+    return all.flatMap(i =>
+      Array.from({ length: frames }, (_, k) => ({
+        sopInstanceUid: String(i?.SOPInstanceUID ?? ''),
+        frame: k + 1,
+      }))
+    );
+  };
+  const indexIn = (d: DisplaySetLike, image: ViewerImage): number => {
+    const roll = rollOf(d);
+    const own = roll.findIndex(
+      i => i.sopInstanceUid === image.sopInstanceUid && i.frame === image.frame
+    );
+    return own >= 0 ? own : roll.findIndex(i => i.sopInstanceUid === image.sopInstanceUid);
+  };
+
+  /** From a series' first image to its last, in the patient's space; null: they do not say where they are. */
+  const courseOf = (d: DisplaySetLike): number[] | null => {
     const all = instancesOf(d);
     const [first, end] = [planeOf(all[0]), planeOf(all[all.length - 1])];
-    return first && end
-      ? Math.abs(first.normal.reduce((n, x, i) => n + x * (end.point[i] - first.point[i]), 0))
-      : 0;
+    if (all.length < 2 || !first || !end) {
+      return null;
+    }
+    const far = first.normal.reduce((n, x, i) => n + x * (end.point[i] - first.point[i]), 0);
+    return first.normal.map(x => x * far);
+  };
+  /** Whether two series are numbered from opposite ends. */
+  const opposite = (a: number[], b: number[]) =>
+    a.reduce((n, x, i) => n + x * b[i], 0) < -0.5 * Math.hypot(...a) * Math.hypot(...b);
+  const laterality = (d: DisplaySetLike): string | null => {
+    const at = middle(d) as unknown as Record<string, unknown> | undefined;
+    const side = String(at?.ImageLaterality || at?.Laterality || '').toUpperCase();
+    return side === 'L' || side === 'R' ? side : null;
   };
   const reachBetween = (a: DisplaySetLike, b: DisplaySetLike): PairShown['reach'] => {
     const [x, y] = [a, b].map(d => baseRegion(getBodyPart(studyOf(d))));
     if (x !== 'unknown' && y !== 'unknown' && x !== y) {
       return 'other-part';
     }
-    const [m, n] = [reachOf(a), reachOf(b)];
-    return m && n && Math.min(m, n) < SAME_REACH * Math.max(m, n) ? 'other-range' : 'same';
+    const [side, other] = [laterality(a), laterality(b)];
+    if (side && other && side !== other) {
+      return 'other-side';
+    }
+    const [mine, theirs] = [courseOf(a), courseOf(b)];
+    if (!mine || !theirs) {
+      return 'unknown';
+    }
+    const [m, n] = [Math.hypot(...mine), Math.hypot(...theirs)];
+    return Math.min(m, n) < SAME_REACH * Math.max(m, n) ? 'other-range' : 'same';
+  };
+  /** The slice of the prior as far down it as today's is down its own, whichever end each is numbered from. */
+  const levelIn = (today: DisplaySetLike, at: number, prior: DisplaySetLike): number => {
+    const [mine, theirs] = [courseOf(today), courseOf(prior)];
+    const of = rollOf(today).length;
+    const from = mine && theirs && opposite(mine, theirs) ? of - 1 - at : at;
+    return asFarDown(from, of, rollOf(prior).length);
   };
 
-  const indexIn = (d: DisplaySetLike, image: ViewerImage): number =>
-    instancesOf(d).findIndex(i => i?.SOPInstanceUID === image.sopInstanceUid);
-  /** A pane to an image: by its place in the stack, then (a multi-frame image) by its frame. */
-  const goTo = (
-    cs: NonNullable<ReturnType<typeof csOf>>,
-    d: DisplaySetLike,
-    index: number,
-    image: ViewerImage | null
-  ): number => {
-    const ids = cs.getImageIds?.() ?? [];
-    const named = image
-      ? ids.findIndex(
-          id =>
-            sopInstanceOf(id, instancesOf(d)) === image.sopInstanceUid && frameOf(id) === image.frame
-        )
-      : -1;
-    const to = named >= 0 ? named : index;
-    if (cs.getCurrentImageIdIndex?.() !== to) {
-      cs.setImageIdIndex?.(to);
+  /** The slice a pane is on its way to, else on. */
+  const sliceOf = (cs: NonNullable<ReturnType<typeof csOf>>) =>
+    cs.getTargetImageIdIndex?.() ?? cs.getCurrentImageIdIndex?.();
+  /** A pane to a slice, as a roll takes it there: its number, its scroll bar and the next roll go on from it. */
+  const goTo = (cs: NonNullable<ReturnType<typeof csOf>>, d: DisplaySetLike, index: number) => {
+    const image = rollOf(d)[index];
+    const id = image && imageIdIn(cs, d, image as ViewerImage);
+    if (id && sliceOf(cs) !== index) {
+      cs.setViewReference?.({ referencedImageId: id });
       cs.render?.();
     }
-    return to;
   };
 
-  const show: ComparePair['show'] = async (ask, stillWanted) => {
+  /**
+   * That exam's series: at once where one of them is as like as can be (or holds the image named), else once all
+   * have come, however long the archive takes. A list half here would have the coronal stand for an axial still on
+   * its way, and an exam whose list waits behind today's images (28 Dec 2026, dev: 15 s and more) have none.
+   */
+  const priorSeries = async (
+    s: ViewerServices,
+    ask: PairAsk,
+    today: SeriesFacts,
+    stillWanted: () => boolean
+  ): Promise<{ here: Series[]; waited: boolean }> => {
+    const study = ask.priorStudy;
+    let here = seriesOf(s, study);
+    let asked = !here.length || !complete(study);
+    if (asked) {
+      const settled = (all?: unknown) => {
+        asked = false;
+        if (all === true) {
+          whole.add(study);
+        }
+      };
+      studies.load(study).then(settled, () => settled());
+    }
+    let [waited, count, since] = [false, -1, 0];
+    const enough = (): boolean => {
+      const all = setsOf(s, study);
+      if (ask.prior ? holding(all, ask.prior) : here.some(d => asLikeAsCanBe(today, factsOf(d, all)))) {
+        return true;
+      }
+      if (here.length !== count || asked) {
+        [count, since] = [here.length, Date.now()];
+      }
+      if (complete(study) || inPart.has(study)) {
+        return here.length > 0 || !asked;
+      }
+      // (a load that failed tells no end: then once nothing more has come for a while)
+      if (!asked && Date.now() - since > VIEW_READY_MS) {
+        inPart.add(study);
+      }
+      return inPart.has(study);
+    };
+    while (stillWanted() && !enough()) {
+      waited = true;
+      await sleep(win, 100);
+      here = seriesOf(s, study);
+    }
+    return { here, waited };
+  };
+
+  const show: ComparePair['show'] = async (ask, stillWanted, onHang) => {
     const nothing = (state: 'none' | 'failed'): PairShown => ({
       state,
       exact: false,
@@ -160,37 +270,20 @@ export function createComparePair(
       return nothing('failed');
     }
     try {
-      const until = Date.now() + VIEW_READY_MS;
-      // That exam's series, asked for if they are not here; one just listed is of no use yet.
-      let priors = seriesOf(s, ask.priorStudy);
-      if (!priors.length) {
-        const listed = load(ask.priorStudy).then(
-          () => true,
-          () => true
-        );
-        let done = false;
-        void listed.then(() => (done = true));
-        while (!priors.length && stillWanted() && Date.now() < until) {
-          await sleep(100);
-          priors = seriesOf(s, ask.priorStudy);
-          if (done && !priors.length && !setsOf(s, ask.priorStudy).some(d => d.unsupported)) {
-            break;
-          }
-        }
-      }
-      if (!stillWanted()) {
-        return nothing('failed');
-      }
       const mine = setsOf(s, ask.study);
       const own = ask.today.find(image => image && holding(mine, image)) ?? null;
       const today =
         (own && holding(mine, own)) ??
         seriesOf(s, ask.study).sort((a, b) => instancesOf(b).length - instancesOf(a).length)[0];
-      if (!priors.length || !today) {
-        return nothing('none');
+      if (!today) {
+        return nothing('failed');
+      }
+      const facts = factsOf(today, mine);
+      const { here: priors, waited } = await priorSeries(s, ask, facts, stillWanted);
+      if (!stillWanted() || !priors.length) {
+        return nothing(complete(ask.priorStudy) ? 'none' : 'failed');
       }
       const all = setsOf(s, ask.priorStudy);
-      const facts = factsOf(today, mine);
       const named = ask.prior && holding(all, ask.prior);
       const like = likest(
         facts,
@@ -204,37 +297,42 @@ export function createComparePair(
         prior: factsOf(prior, all),
         reach: reachBetween(today, prior),
       };
-      const count = instancesOf(today).length;
-      const at = own ? indexIn(today, own) : Math.floor(count / 2);
-      const there = named
-        ? indexIn(prior, ask.prior as ViewerImage)
-        : asFarDown(at, count, instancesOf(prior).length);
+      const at = own ? indexIn(today, own) : Math.floor(rollOf(today).length / 2);
+      const there = named ? indexIn(prior, ask.prior as ViewerImage) : levelIn(today, at, prior);
       const window = windowOn(s, today);
       const sameKind = facts.modality === 'CT' && facts.kind === shown.prior?.kind;
+      onHang(waited);
+      const until = Date.now() + VIEW_READY_MS;
       await hang(s, [
         { d: today, index: at, window },
         { d: prior, index: there, window: sameKind ? window : null },
       ]);
+      last = { shown, exams: [ask.study, ask.priorStudy], prior, index: there };
       const wanted = [
-        { id: TODAY, d: today, index: at, image: own },
-        { id: PRIOR, d: prior, index: there, image: named ? ask.prior : null },
+        { id: TODAY, d: today, index: at },
+        { id: PRIOR, d: prior, index: there },
       ];
+      let hung = false;
       while (stillWanted()) {
         const up = wanted.every(({ id, d }) => {
-          const hung = s.viewportGridService.getState().viewports.get(id)?.displaySetInstanceUIDs?.[0];
-          return hung === d.displaySetInstanceUID && !!csOf(s, id)?.getCurrentImageId?.();
+          const has = s.viewportGridService.getState().viewports.get(id)?.displaySetInstanceUIDs?.[0];
+          return has === d.displaySetInstanceUID && !!csOf(s, id)?.getCurrentImageId?.();
         });
         if (up) {
-          const [, index] = wanted.map(({ id, d, index: i, image }) =>
-            goTo(csOf(s, id) as NonNullable<ReturnType<typeof csOf>>, d, i, image)
+          wanted.forEach(({ id, d, index }) =>
+            goTo(csOf(s, id) as NonNullable<ReturnType<typeof csOf>>, d, index)
           );
-          last = { shown, prior, index };
           return shown;
         }
+        // (another layout took their place before their images came: it is over, as it would be after)
+        if (hung && !onScreen()) {
+          return shown;
+        }
+        hung ||= onScreen();
         if (Date.now() > until) {
           break;
         }
-        await sleep(30);
+        await sleep(win, 30);
       }
       return nothing('failed');
     } catch (_) {
@@ -268,14 +366,12 @@ export function createComparePair(
     panes: Array<{ d: DisplaySetLike; index: number; window: ReturnType<typeof windowOn> }>
   ): Promise<void> {
     const grid = s.viewportGridService.getState();
+    const stays = panes.map(({ d }, i) => {
+      const has = grid.viewports.get(COMPARE_PANES[i]);
+      return has?.displaySetInstanceUIDs?.[0] === d.displaySetInstanceUID ? has : null;
+    });
     // the same two series again (another finding): the panes stay, their slices move
-    const already =
-      grid.viewports.size === 2 &&
-      panes.every(
-        ({ d }, i) =>
-          grid.viewports.get(COMPARE_PANES[i])?.displaySetInstanceUIDs?.[0] === d.displaySetInstanceUID
-      );
-    if (already) {
+    if (grid.viewports.size === 2 && stays.every(Boolean)) {
       s.viewportGridService.setActiveViewportId(TODAY);
       return;
     }
@@ -303,8 +399,9 @@ export function createComparePair(
           allowUnmatchedView: true,
           syncGroups: [],
           initialImageOptions: { index },
-          // the view each pane is left with is kept under its own name, never over the reader's
-          presentationIds: {
+          // the view each pane is left with is kept under its own name, not over the reader's; the one whose
+          // series stays (another prior beside it) keeps its zoom, too
+          presentationIds: stays[i]?.viewportOptions?.presentationIds ?? {
             positionPresentationId: id,
             lutPresentationId: id,
             segmentationPresentationId: id,
@@ -330,19 +427,31 @@ export function createComparePair(
     }
   };
 
+  const strayed = (): boolean => {
+    try {
+      const s = services();
+      const viewports = s?.viewportGridService.getState().viewports;
+      return COMPARE_PANES.some((id, i) => {
+        const uid = viewports?.get(id)?.displaySetInstanceUIDs?.[0];
+        const study = uid && s?.displaySetService.getDisplaySetByUID(uid)?.StudyInstanceUID;
+        return !!study && !!last && study !== last.exams[i];
+      });
+    } catch (_) {
+      return false;
+    }
+  };
+
   const toNamed: ComparePair['toNamed'] = image => {
     const s = services();
     const cs = s && csOf(s, PRIOR);
-    if (!s || !cs || !last || cs.getCurrentImageIdIndex?.() !== last.index) {
+    const index = last ? indexIn(last.prior, image) : -1;
+    if (!cs || !last || index < 0 || sliceOf(cs) !== last.index) {
       return null;
     }
-    if (indexIn(last.prior, image) < 0) {
-      return null;
-    }
-    const index = goTo(cs, last.prior, indexIn(last.prior, image), image);
+    goTo(cs, last.prior, index);
     last = { ...last, index, shown: { ...last.shown, exact: true } };
     return last.shown;
   };
 
-  return { show, onScreen, toNamed };
+  return { show, onScreen, strayed, toNamed };
 }

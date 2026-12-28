@@ -4,6 +4,7 @@
  */
 import {
   IMAGES_BOTTOM_VAR,
+  NOT_IN_REPORT_LINE,
   NOTHING_TO_COMPARE_LINE,
   createReadingDock,
   isErrorPath,
@@ -31,6 +32,7 @@ const image = (study: string, n: number) => ({
 });
 const asked = (id: string, over: Record<string, unknown> = {}, prior: Record<string, unknown> = {}) => ({
   id,
+  studyInstanceUid: A,
   today: { section: 'LIVER', note: null, words: 'A probe cyst, 2.1 cm.', quoted: false, sizes: [[14, 20]], image: null },
   prior: {
     studyInstanceUid: P,
@@ -95,7 +97,7 @@ async function mounted({ report = true }: { report?: boolean } = {}) {
       : {}),
   };
   // the images: what is on them, and the pair
-  const at = { grid: 'as the reader has it', pair: false, answer: UP as PairShown };
+  const at = { grid: 'as the reader has it', pair: false, strayed: false, answer: UP as PairShown };
   const viewerPlace = {
     capture: jest.fn(() => ({ grid: at.grid })),
     restore: jest.fn(async (held: { grid: string }) => {
@@ -114,13 +116,15 @@ async function mounted({ report = true }: { report?: boolean } = {}) {
     }),
   };
   const comparePair = {
-    show: jest.fn(async (_ask: Record<string, unknown>, _wanted: () => boolean) => {
+    show: jest.fn(async (_ask: Record<string, unknown>, _wanted: () => boolean, onHang?: (waited: boolean) => void) => {
       if (at.answer.state === 'up') {
+        onHang?.(false);
         Object.assign(at, { grid: 'the pair', pair: true });
       }
       return at.answer;
     }),
     onScreen: jest.fn(() => at.pair),
+    strayed: jest.fn(() => at.strayed),
     toNamed: jest.fn((_image: unknown): PairShown | null => ({ ...UP, exact: true })),
   };
   const comparedPrior = jest.fn();
@@ -179,7 +183,7 @@ describe('a finding compared', () => {
     expect(said()).toContain('TODAY · LIVER');
     expect(said()).toContain('JUN 12, 2025 · LIVER · closest words in its final report');
     expect(said()).toContain('“A 1.8 cm probe cyst.”');
-    expect(said()).toContain('About the same level.');
+    expect(said()).toContain('Opened at about the same level.');
     const sizes = [...document.querySelectorAll('[data-pacsai-compare-size]')].map(e => e.textContent);
     expect(sizes).toEqual(['2.1 cm', '1.8 cm']);
     expect(f.d.getSnapshot().compare).toMatchObject({ on: true, state: 'up', asks: 1, returns: 0 });
@@ -220,7 +224,7 @@ describe('a finding compared', () => {
     await f.compare(asked('c1', {}, { image: image(P, 9) }));
     expect(f.comparePair.show).toHaveBeenCalledTimes(1);
     expect(f.comparePair.toNamed).toHaveBeenCalledWith(image(P, 9));
-    expect(said()).toContain('On the image that report’s record names');
+    expect(said()).toContain('Opened on the image that report’s record names');
     expect(f.viewerPlace.capture).toHaveBeenCalledTimes(1);
   });
 
@@ -325,6 +329,84 @@ describe('Return', () => {
   });
 });
 
+describe('while that exam is on its way', () => {
+  /** The pair comes up only when told to. */
+  const slow = async () => {
+    const f = await mounted();
+    let arrive = async () => undefined as void;
+    f.comparePair.show.mockImplementation(
+      (_ask, wanted, onHang) =>
+        new Promise(resolve => {
+          arrive = async () => {
+            if (wanted()) {
+              onHang?.(true);
+              Object.assign(f.at, { grid: 'the pair', pair: true });
+            }
+            resolve(UP);
+            await flush();
+          };
+        })
+    );
+    await f.compare(asked('c1'));
+    return { ...f, arrive: () => arrive() };
+  };
+
+  it('the reader reads on: Return goes to where they were as the pair came up, not as they pressed', async () => {
+    const f = await slow();
+    expect(said()).toContain('Opening that exam…');
+    f.at.grid = 'rolled on';
+    await f.arrive();
+    expect(said()).toContain('Opened at about the same level.');
+    press('return');
+    await flush();
+    expect(f.at.grid).toBe('rolled on');
+  });
+
+  it('Return before it has come leaves the images where they are now', async () => {
+    const f = await slow();
+    f.at.grid = 'rolled on';
+    press('return');
+    await flush();
+    expect(f.viewerPlace.restore).not.toHaveBeenCalled();
+    await f.arrive();
+    expect(f.at.grid).toBe('rolled on');
+    expect(stripEl().style.display).toBe('none');
+  });
+
+  it('an image opened meanwhile, and the pair then: Return goes to before that image', async () => {
+    const f = await slow();
+    await f.options.onOpenImage(image(A, 3));
+    expect(f.at.grid).toBe('an image open');
+    await f.arrive();
+    press('return');
+    await flush();
+    expect(f.at.grid).toBe('as the reader has it');
+  });
+
+  it('asked at another finding meanwhile: the same, and the first does not come up over it', async () => {
+    const f = await slow();
+    const first = f.arrive;
+    f.at.grid = 'rolled on';
+    await f.compare(asked('c2'));
+    f.at.grid = 'rolled further';
+    await first();
+    await f.arrive();
+    press('return');
+    await flush();
+    expect(f.at.grid).toBe('rolled further');
+  });
+
+  it('a place held meanwhile is the reader’s alone: Back to it ends the comparison', async () => {
+    const f = await slow();
+    key('KeyH');
+    await f.arrive();
+    key('KeyB');
+    await flush();
+    expect(f.at.grid).toBe('as the reader has it');
+    expect(stripEl().style.display).toBe('none');
+  });
+});
+
 describe('what the reader does meanwhile', () => {
   it('another layout ends it, where the reader reads on; Arrange’s Cancel brings both back', async () => {
     const f = await mounted();
@@ -399,6 +481,87 @@ describe('what the reader does meanwhile', () => {
     expect(f.at.grid).toBe('as the reader has it');
   });
 
+  it('another prior on its way: the date says that the images above are not that exam’s yet', async () => {
+    const f = await mounted();
+    await f.compare(asked('c1'));
+    expect(said()).toContain('JUN 12, 2025 · LIVER');
+    f.comparePair.show.mockImplementation(() => new Promise(() => undefined));
+    await f.compare(asked('c2', {}, { studyInstanceUid: P2, date: 'Feb 20, 2024' }));
+    expect(said()).toContain('FEB 20, 2024 (opening) · LIVER');
+    // and today's pane is asked to stay where the reader has it, not on the finding's own image again
+    expect(f.comparePair.show.mock.calls[1][0].today).toEqual([null, image(A, 30)]);
+  });
+
+  it('another exam put in one of the panes: the line no longer speaks of what was opened there', async () => {
+    const f = await mounted();
+    await f.compare(asked('c1'));
+    f.at.strayed = true;
+    f.d.selectionChanged();
+    expect(said()).toContain('One of the two panes shows another exam now.');
+    f.at.strayed = false;
+    jest.advanceTimersByTime(500);
+    f.d.selectionChanged();
+    expect(said()).toContain('Opened at about the same level.');
+  });
+
+  it('an exam the report does not list: said so, and the reader’s layout is left alone', async () => {
+    const f = await mounted();
+    await f.compare(asked('c1'));
+    f.handle.compareFinding?.mockReturnValue(false);
+    expect(f.d.comparePrior('1.2.840.1.7')).toBe(true);
+    expect(f.d.getSnapshot().place.line).toBe(NOT_IN_REPORT_LINE);
+  });
+
+  it('with its words alone up, a prior picked on a pane is the layout’s, and late images do not wait', async () => {
+    const f = await mounted();
+    f.at.answer = { ...UP, state: 'none', today: null, prior: null };
+    await f.compare(asked('c1'));
+    expect(f.d.comparePrior(P2)).toBe(false);
+    expect(f.d.comparing()).toBe(false);
+  });
+
+  it('a mode chosen in it stays: compared again right after Return, and back', async () => {
+    const f = await mounted();
+    await f.compare(asked('c1'));
+    f.d.setMode('images');
+    f.viewerPlace.restore.mockImplementation(() => new Promise(() => undefined) as never);
+    press('return');
+    await flush();
+    await f.compare(asked('c2'));
+    press('return');
+    await flush();
+    expect(f.d.getSnapshot().requested).toBe('images');
+  });
+
+  it('compared again while Back is still putting the images back: its Return goes to that place', async () => {
+    const f = await mounted();
+    key('KeyH');
+    f.at.grid = 'read on';
+    f.viewerPlace.restore.mockImplementation((() => {
+      f.at.grid = 'half way';
+      return new Promise(() => undefined);
+    }) as never);
+    key('KeyB');
+    await flush();
+    await f.compare(asked('c1'));
+    f.viewerPlace.restore.mockImplementation(async (held: { grid: string }) => {
+      f.at.grid = held.grid;
+      return { missing: [] };
+    });
+    press('return');
+    await flush();
+    expect(f.at.grid).toBe('as the reader has it');
+  });
+
+  it('the return from an image alone holds no late layout', async () => {
+    const f = await mounted();
+    await f.options.onOpenImage(image(A, 3));
+    f.viewerPlace.restore.mockImplementation(() => new Promise(() => undefined) as never);
+    void f.options.onReturnFromImage();
+    await flush();
+    expect(f.d.comparing()).toBe(false);
+  });
+
   it('another prior is asked of the report, from the strip and from the pane’s own menu', async () => {
     const f = await mounted();
     expect(f.d.comparePrior(P2)).toBe(false);
@@ -450,6 +613,33 @@ describe('the key and the strip under the images', () => {
     f.d.setMode('report');
     expect(stripEl().style.display).toBe('none');
   });
+  it('Return names the key only while it returns: at another finding it compares that one', async () => {
+    const f = await mounted();
+    f.options.onReportStatus({ ...status, compare: null });
+    await f.compare(asked('c1'));
+    expect(document.querySelector('[data-pacsai-compare-return]')?.textContent).toBe('Return Alt+C');
+    f.options.onReportStatus(status);
+    expect(document.querySelector('[data-pacsai-compare-return]')?.textContent).toBe('Return');
+  });
+  it('the key is a dialog’s there: the reader may be giving it to another command', async () => {
+    const f = await mounted();
+    document.body.insertAdjacentHTML('beforeend', '<div data-pacs-island-portal-host><input></div>');
+    const field = document.querySelector('[data-pacs-island-portal-host] input') as HTMLElement;
+    const e = new KeyboardEvent('keydown', { code: 'KeyC', altKey: true, bubbles: true, cancelable: true });
+    field.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(false);
+    expect(f.handle.compareFinding).not.toHaveBeenCalled();
+    field.parentElement?.remove();
+  });
+  it('Escape closes the other priors, though the focus never left the report', async () => {
+    const f = await mounted();
+    await f.compare(asked('c1'));
+    press('priors-open');
+    const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.body.dispatchEvent(e);
+    expect(e.defaultPrevented).toBe(true);
+    expect(document.querySelector('[data-pacsai-compare-priors]')).toBeNull();
+  });
   it('say so where the report is not up to it', async () => {
     const f = await mounted();
     f.handle.compareFinding?.mockReturnValue(false);
@@ -484,10 +674,47 @@ describe('the case ends', () => {
     expect(stripEl().style.display).toBe('none');
     expect(f.comparedPrior).toHaveBeenLastCalledWith(null);
     expect(f.viewerPlace.restore).not.toHaveBeenCalled();
-    expect(await f.compare(asked('c2'))).toBe(true); // (the prior is not the new case's own)
+    expect(await f.compare(asked('c2'))).toBe(false); // (the last case's, told late)
+    expect(await f.compare(asked('c3', { studyInstanceUid: B }))).toBe(true);
     press('return');
     await flush();
     expect(f.viewerPlace.capture).toHaveBeenCalledTimes(2);
+  });
+  it('the next case opens while the last one’s signature is on its way: its words are not under the new images', async () => {
+    const f = await mounted();
+    f.at.answer = { ...UP, state: 'none', today: null, prior: null };
+    await f.compare(asked('c1'));
+    f.handle.setCase.mockReturnValue({ ok: false, reason: 'submitting' } as never);
+    window.history.replaceState(null, '', `/viewer/viewer/radcopilot?StudyInstanceUIDs=${B}`);
+    f.d.enter(B);
+    await flush();
+    expect(stripEl().style.display).toBe('none');
+    expect(f.comparedPrior).toHaveBeenLastCalledWith(null);
+  });
+  it('the words of one that is over do not bring it back: after Return, and after another one', async () => {
+    const f = await mounted();
+    await f.compare(asked('c1', {}, { words: null }));
+    press('return');
+    await flush();
+    expect(await f.compare(asked('c1'))).toBe(false);
+    expect(stripEl().style.display).toBe('none');
+    expect(f.comparePair.show).toHaveBeenCalledTimes(1);
+    await f.compare(asked('c2', {}, { words: null }));
+    await f.compare(asked('c3'));
+    expect(await f.compare(asked('c2'))).toBe(false);
+    expect(f.handle.setComparing).toHaveBeenLastCalledWith('c3');
+  });
+  it('signed with nothing compared: an image on its way still opens', async () => {
+    const f = await mounted();
+    let wanted: () => boolean = () => true;
+    f.viewerPlace.openImage.mockImplementation(((_i: unknown, still: () => boolean) => {
+      wanted = still;
+      return new Promise(() => undefined);
+    }) as never);
+    void f.options.onOpenImage(image(A, 3));
+    await flush();
+    f.options.onSigned({ studyInstanceUid: A, sessionId: null });
+    expect(wanted()).toBe(true);
   });
   it('another case while the pair is on its way: it does not come up over it', async () => {
     const f = await mounted();

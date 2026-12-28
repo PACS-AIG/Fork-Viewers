@@ -30,7 +30,6 @@ import installRgbStackViewportFix from './utils/installRgbStackViewportFix';
 import {
   getSessionStudies,
   getShownRole,
-  getStudyRole,
   subscribeSessionStudies,
 } from './priors/roleRegistry';
 import { configurePriorSwitching } from './priors/selectPrior';
@@ -255,7 +254,6 @@ export {
   patientInfoOverlayItems,
   clinicalContextOverlayItem,
   CLINICAL_CONTEXT_OVERLAY_ITEM_ID,
-  getStudyRole,
   getShownRole,
   formatStudyDateTime,
   formatDicomTimeHM,
