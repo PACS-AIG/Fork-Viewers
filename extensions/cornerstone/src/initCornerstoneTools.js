@@ -30,7 +30,6 @@ import {
   TrackballRotateTool,
   AdvancedMagnifyTool,
   UltrasoundDirectionalTool,
-  PlanarFreehandROITool,
   PlanarFreehandContourSegmentationTool,
   SplineROITool,
   LivewireContourTool,
@@ -40,6 +39,7 @@ import {
 
 import CalibrationLineTool from './tools/CalibrationLineTool';
 import ImageOverlayViewerTool from './tools/ImageOverlayViewerTool';
+import PlanarFreehandROITool from './tools/PlanarFreehandROITool';
 
 export default function initCornerstoneTools(configuration = {}) {
   CrosshairsTool.isAnnotation = false;

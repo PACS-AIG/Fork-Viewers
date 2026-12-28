@@ -191,8 +191,8 @@ export interface ViewerLine {
   unit: string;
   /**
    * Where the image's scale comes from: its own Pixel Spacing; the detector's
-   * (a radiograph: the patient is magnified on it); or none, where OHIF takes
-   * one pixel as 1 mm and still writes "mm".
+   * (a radiograph: the patient is magnified on it); or none, where a pixel
+   * stands for no length and the label says "px".
    */
   spacing: 'image' | 'detector' | 'none';
   modality: string | null;
