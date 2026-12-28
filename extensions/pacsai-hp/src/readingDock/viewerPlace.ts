@@ -770,6 +770,8 @@ export function createViewerPlace(
       if (cs && ready.has(v.viewportId) && !showsView(cs, view)) {
         apply(v.viewportId, cs, view);
       }
+      // (a pane OHIF set up again after its first look has lost the links put back)
+      relink(s, v);
     }
     // Milestone 7: and once more, later, for the zoom and pan alone, where the
     // slice and window are still the held ones (nothing the reader did since).

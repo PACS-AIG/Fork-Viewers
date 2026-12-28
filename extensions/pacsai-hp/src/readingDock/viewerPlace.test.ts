@@ -274,6 +274,16 @@ describe('a held place, exactly as it was (milestone 19)', () => {
     expect(f.links.map(l => l.id)).toEqual(['layout-scroll', 'layout-own', 'VOI_SYNC_CT']);
   });
 
+  it('and again where the pane was set up once more after that, which drops them', async () => {
+    const f = viewer();
+    const held = f.place.capture();
+    void f.place.restore(held!);
+    await jest.advanceTimersByTimeAsync(20);
+    f.links.splice(2, 1);
+    await flush();
+    expect(f.links.map(l => l.id)).toContain('VOI_SYNC_CT');
+  });
+
   it('the layout itself: where that hung a page again, the held grid goes over it', async () => {
     const f = viewer();
     const held = f.place.capture();
