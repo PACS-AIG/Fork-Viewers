@@ -6,6 +6,7 @@
  */
 import { readFileSync } from 'fs';
 import path from 'path';
+import { vec3 } from 'gl-matrix';
 import metadataProvider from '@ohif/core/src/classes/MetadataProvider';
 import { spacingOf } from './viewerPlace';
 
@@ -194,4 +195,246 @@ it('is worked out here as the library works it out', () => {
   expect(library('core/dist/esm/RenderingEngine/StackViewport.js')).toContain(
     'this.hasPixelSpacing = scale > 0 || imagePlaneModule.rowPixelSpacing > 0;'
   );
+});
+
+/**
+ * The freehand outline: the length of its line (extensions/cornerstone/src/tools/PlanarFreehandROITool.ts),
+ * read off its label. The library's own tool is under ours, without what draws, listens and reads pixels.
+ */
+describe('the freehand outline', () => {
+  type Point = [number, number, number];
+  type Contour = { polyline: Point[]; closed: boolean };
+  type Shape = Instance & { data: Instance & { contour: Contour } };
+  const pane = { outlines: [] as Shape[], image: {}, viewport: {}, label: [] as string[] };
+  const nothing = () => undefined;
+  const helper = (path: string, given = {}) =>
+    read(`tools/dist/esm/utilities/${path}.js`, path.split('/').pop(), given);
+  const coreHelper = (name: string) => read(`core/dist/esm/utilities/${name}.js`, name);
+
+  const LibraryOutline = read(
+    'tools/dist/esm/tools/annotation/PlanarFreehandROITool.js',
+    'PlanarFreehandROITool',
+    {
+      ContourSegmentationBaseTool: read(
+        'tools/dist/esm/tools/base/ContourBaseTool.js',
+        'ContourBaseTool',
+        {
+          AnnotationTool: class {
+            configuration: unknown;
+            constructor(_toolProps: unknown, { configuration }: { configuration: unknown }) {
+              this.configuration = configuration;
+            }
+            getToolName = nothing;
+            getTargetId = () => 'image';
+            getTargetImageData = () => pane.image;
+            getAnnotationStyle() {
+              return { visibility: true };
+            }
+            getLinkedTextBoxStyle = () => ({ visibility: true });
+            isSuvScaled = nothing;
+          },
+          getAnnotations: () => pane.outlines,
+        }
+      ),
+      getEnabledElement: () => ({ viewport: pane.viewport }),
+      filterAnnotationsForDisplay: (_viewport: unknown, outlines: Shape[]) => outlines,
+      VolumeViewport: class {},
+      CONSTANTS: { EPSILON: 1e-3 },
+      KeyboardBindings: {},
+      ChangeTypes: {},
+      BasicStatsCalculator: { getStatistics: () => ({}) },
+      getPixelValueUnits: nothing,
+      isViewportPreScaled: nothing,
+      triggerAnnotationModified: nothing,
+      throttle: (work: unknown) => work,
+      registerDrawLoop: nothing,
+      registerEditLoopCommon: nothing,
+      registerClosedContourEditLoop: nothing,
+      registerOpenContourEditLoop: nothing,
+      registerOpenContourEndEditLoop: nothing,
+      registerRenderMethods: (tool: Record<string, unknown>) => {
+        tool.renderContour = nothing;
+        tool.renderClosedContourBeingEdited = nothing;
+      },
+      getTextBoxCoordsCanvas: () => [0, 0],
+      drawLinkedTextBox: (_svg: unknown, _uid: string, _box: string, lines: string[]) => {
+        pane.label = lines;
+        return { x: 0, y: 0, width: 0, height: 0 };
+      },
+      vec3,
+      math: { polyline: { getAABB: helper('math/polyline/getAABB') } },
+      polyline: { getArea: helper('math/polyline/getArea') },
+      calculatePerimeter: helper('contours/calculatePerimeter'),
+      closed: false, // it means the outline's, and gets the browser window's
+      getCalibratedLengthUnitsAndScale,
+      csUtils: {
+        roundNumber: coreHelper('roundNumber'),
+        transformWorldToIndex: coreHelper('transformWorldToIndex'),
+      },
+    }
+  );
+  const distanceToPointSquaredInfo = helper('math/line/distanceToPointSquaredInfo', {
+    distanceToPointSquared: helper('math/point/distanceToPointSquared'),
+  });
+  const decimate = helper('math/polyline/decimate', {
+    mathLine: {
+      distanceToPointSquared: helper('math/line/distanceToPointSquared', {
+        distanceToPointSquaredInfo,
+      }),
+    },
+  });
+  const library = {
+    PlanarFreehandROITool: LibraryOutline,
+    utilities: { math: { polyline: { decimate } } },
+  };
+  jest.doMock('@cornerstonejs/tools', () => library, { virtual: true });
+  const { default: Outline } = jest.requireActual(
+    '../../../cornerstone/src/tools/PlanarFreehandROITool'
+  );
+
+  const imageOf = (calibration = {}) => ({
+    hasPixelSpacing: true,
+    calibration,
+    metadata: { Modality: 'CT' },
+    imageData: {
+      worldToIndex: (point: Point) => point.map(mm => mm / 0.8),
+      indexToWorld: (index: Point) => index.map(i => i * 0.8),
+    },
+  });
+  /** A screen that shows the image this large, looking at two of the patient's three directions. */
+  const screen = (zoom: number, [across, down] = [0, 1]) => ({
+    getRenderingEngine: () => ({}),
+    getImageData: () => ({ voxelManager: { forEach: nothing } }),
+    worldToCanvas: (point: Point) => [point[across] * zoom + 7, point[down] * zoom + 9],
+    canvasToWorld: ([x, y]: Pixel) => {
+      const point = [0, 0, 0];
+      point[across] = (x - 7) / zoom;
+      point[down] = (y - 9) / zoom;
+      return point;
+    },
+  });
+  const SQUARE: Point[] = [
+    [0, 0, 0],
+    [48, 0, 0],
+    [48, 48, 0],
+    [0, 48, 0],
+  ];
+  const outline = (closed = true, polyline = SQUARE): Shape => ({
+    annotationUID: 'outline',
+    metadata: {},
+    data: {
+      contour: { polyline: [...polyline], closed },
+      handles: { textBox: {} },
+      cachedStats: {},
+    },
+  });
+  const says = (shape: Shape, { on = screen(2), image = imageOf(), tool = new Outline() } = {}) => {
+    Object.assign(pane, { outlines: [shape], image, viewport: on, label: [] });
+    tool.renderAnnotation({ viewport: on }, {});
+    return pane.label;
+  };
+
+  it.each([0.5, 1, 3.7])('has its perimeter from the image, shown %s times as large', zoom => {
+    expect(says(outline(), { on: screen(zoom) })).toEqual(['Area: 2304 mm²', 'Perimeter: 192 mm']);
+  });
+
+  it('has its length and its unit where it was left open, and keeps them at any zoom', () => {
+    const open = outline(false);
+    const tool = new Outline();
+    expect(says(open, { tool, on: screen(1) })).toEqual(['144 mm']);
+    expect(says(open, { tool, on: screen(3.7) })).toEqual(['144 mm']);
+  });
+
+  it.each([
+    ['the reader’s calibration', { type: 'User', scale: 2 }, '96.0 mm User', '72.0 mm User'],
+    ['none', { type: CalibrationTypes.UNCALIBRATED }, '192 px', '144 px'],
+    [
+      'an ultrasound’s scan area',
+      metadataProvider.getTagFromInstance('calibrationModule', {
+        SOPClassUID: US,
+        SequenceOfUltrasoundRegions: [area(0, 0, 255, 255, 0.02)],
+      }),
+      '3.84 cm US Region',
+      '2.88 cm US Region',
+    ],
+  ])('is in the image’s own scale: %s', (_what, calibration, closed, open) => {
+    const image = imageOf(calibration);
+    expect(says(outline(), { image })).toContain(`Perimeter: ${closed}`);
+    expect(says(outline(false), { image })).toEqual([open]);
+  });
+
+  it('is measured along the patient on a reformatted view', () => {
+    const upright = SQUARE.map(([x, y]) => [5, x, y] as Point);
+    const on = screen(2, [1, 2]);
+    expect(says(outline(true, upright), { on })).toContain('Perimeter: 192 mm');
+    expect(says(outline(false, upright), { on })).toEqual(['144 mm']);
+  });
+
+  /** A line as the mouse draws it on this screen: in whole pixels, so many of them at a time. */
+  const drawn = (at: (part: number) => Pixel, pixels: number, on = screen(1.4)): Point[] => {
+    const steps = Math.round(pixels);
+    const line = Array.from({ length: steps + 1 }, (_, i) => {
+      const [x, y] = on.worldToCanvas([...at(i / steps), 0] as Point);
+      return on.canvasToWorld([Math.floor(x), Math.floor(y)]) as Point;
+    });
+    return line.filter((point, i) => i === 0 || vec3.distance(point, line[i - 1]) > 0);
+  };
+  const mm = (label: string[]) => parseFloat(label.pop().replace('Perimeter: ', ''));
+
+  it.each([
+    ['a pixel at a time', 1],
+    ['two', 2],
+    ['less than one', 0.4],
+    ['six', 6],
+  ])('is not longer for being drawn slowly: %s', (_what, step) => {
+    const on = screen(1.4);
+    const aslant = drawn(part => [60 * part, 45 * part], (75 * 1.4) / step);
+    const round = (part: number): Pixel => {
+      const angle = 2 * Math.PI * part;
+      return [24 * Math.cos(angle), 24 * Math.sin(angle)];
+    };
+    const circle = drawn(round, (150.8 * 1.4) / step).slice(0, -1);
+    expect(Math.abs(mm(says(outline(false, aslant), { on })) - 75)).toBeLessThan(1.5);
+    expect(Math.abs(mm(says(outline(true, circle), { on })) - 150.8)).toBeLessThan(2);
+  });
+
+  it('keeps the length it was drawn with, whatever the zoom after', () => {
+    const aslant = outline(
+      false,
+      drawn(part => [60 * part, 45 * part], 75 * 1.4)
+    );
+    const tool = new Outline();
+    const [first] = says(aslant, { tool, on: screen(1.4) });
+    expect(says(aslant, { tool, on: screen(9) })).toEqual([first]);
+    expect(says(aslant, { tool, on: screen(0.2) })).toEqual([first]);
+  });
+
+  it('needs ours: the library measures the screen, not the last side, and knows no unit', () => {
+    const tool = new LibraryOutline();
+    expect(says(outline(), { tool, on: screen(2) })).toContain('Perimeter: 288 mm');
+    expect(says(outline(false), { tool, on: screen(2) })).toEqual(['288 undefined']);
+  });
+
+  it('is ours in the viewer', () => {
+    const addTool = jest.fn();
+    const style = { getDefaultToolStyles: () => ({}), setDefaultToolStyles: nothing };
+    const tools: Instance = {
+      PlanarFreehandROITool: LibraryOutline,
+      annotation: { config: { style } },
+      init: nothing,
+      addTool,
+    };
+    const every = { get: (_tools: Instance, name: string) => tools[name] ?? { toolName: name } };
+    jest.resetModules();
+    jest.doMock('@cornerstonejs/tools', () => new Proxy(tools, every), { virtual: true });
+    for (const name of ['CalibrationLineTool', 'ImageOverlayViewerTool']) {
+      jest.doMock(`../../../cornerstone/src/tools/${name}`, () => ({ toolName: name }));
+    }
+    jest.requireActual('../../../cornerstone/src/initCornerstoneTools').default();
+    const outlines = addTool.mock.calls
+      .map(([tool]) => tool)
+      .filter(({ toolName }) => toolName === LibraryOutline.toolName);
+    expect(outlines).toHaveLength(1);
+    expect(Object.getPrototypeOf(outlines[0])).toBe(LibraryOutline);
+  });
 });
