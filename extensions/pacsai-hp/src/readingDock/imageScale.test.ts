@@ -415,6 +415,25 @@ describe('the freehand outline', () => {
     expect(says(outline(false), { tool, on: screen(2) })).toEqual(['288 undefined']);
   });
 
+  it('has its new shape’s numbers after an edit: the library alone can keep the old ones', () => {
+    const labels = (tool: Instance & InstanceType<typeof Outline>) => {
+      const shape = outline();
+      const drawn = says(shape, { tool });
+      Object.assign(tool, { isEditingClosed: true, commonData: { annotation: shape } });
+      const begun = says(shape, { tool });
+      // the reader's line crosses the outline again, which changes it; they let go right after
+      shape.data.contour.polyline = SQUARE.map(([x, y, z]) => [x * 1.5, y, z]);
+      shape.invalidated = true;
+      const changed = says(shape, { tool });
+      Object.assign(tool, { isEditingClosed: false, commonData: undefined });
+      return { drawn, begun, changed, done: says(shape, { tool }) };
+    };
+    const was = ['Area: 2304 mm²', 'Perimeter: 192 mm'];
+    const is = ['Area: 3456 mm²', 'Perimeter: 240 mm'];
+    expect(labels(new Outline())).toEqual({ drawn: was, begun: was, changed: [], done: is });
+    expect(labels(new LibraryOutline()).done).toContain('Area: 2304 mm²');
+  });
+
   it('is ours in the viewer', () => {
     const addTool = jest.fn();
     const style = { getDefaultToolStyles: () => ({}), setDefaultToolStyles: nothing };

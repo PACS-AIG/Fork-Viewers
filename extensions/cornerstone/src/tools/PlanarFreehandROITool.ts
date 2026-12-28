@@ -16,6 +16,11 @@ class PlanarFreehandROITool extends LibraryTool {
   _lineLength = 0;
 
   _calculateStatsIfActive(annotation, targetId, viewport, renderingEngine, enabledElement) {
+    // Cornerstone works nothing out during an edit, yet takes the numbers for up to date: let go just
+    // past the old line, the outline kept those from before. Without them it works them out again.
+    if (this.isEditingClosed && annotation.invalidated) {
+      annotation.data.cachedStats = {};
+    }
     this._lineLength = lengthOf(annotation.data.contour.polyline, viewport);
     super._calculateStatsIfActive(annotation, targetId, viewport, renderingEngine, enabledElement);
   }
