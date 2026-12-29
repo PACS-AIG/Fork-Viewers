@@ -222,6 +222,19 @@ it('lined up, a prior that begins above today’s scan opens at today’s level,
   expect(comes('t', 'p')).toEqual([59, 59]);
 });
 
+it('lined up, a prior that begins with a planning picture does not stay on it', () => {
+  hang(PAGE, { t: [scan('T', 'ax'), 30], p: [scan('P', 'ax'), 30] });
+  comes('t', 'p');
+  pressLink('t');
+  pressLink('t');
+  // the next axial page: both open on their first picture, the prior's lies across its own series
+  hang(PAGE, { t: [scan('T', 'lung'), 0], p: [scan('P', 'lung'), 0] });
+  const scout = cut(scan('P', 'lung', { plane: 'cor', count: 1 }));
+  screen.p.ids = [...scout, ...screen.p.ids];
+  expect(comes('t', 'p')).toEqual([0, 1]);
+  expect(['t', 'p'].map(linkMarkOf)).toEqual(['here', 'here']);
+});
+
 it('today past the prior’s end stays there as the prior is made large and small, and goes along if it was rolled', () => {
   hang(PAGE, { t: [scan('T', 'ax'), 30], p: [scan('P', 'ax', { top: 160, count: 30 }), 20] });
   comes('t', 'p');

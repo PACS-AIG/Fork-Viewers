@@ -186,6 +186,8 @@ interface Found {
   index: number;
   /** The place is past this scan's end: the image is its last one there. */
   ended: boolean;
+  /** Not as the reader lined the two up: they are not, or one is on a picture that is no level (a planning picture). */
+  about?: boolean;
 }
 /** The image of one series of a stack nearest a place, `near` deciding between two as near; of several at that level (two
  *  echoes), the `nth`. */
@@ -278,7 +280,7 @@ function placeBeside(
   near: number,
   anyPlane: boolean
 ): Found | null {
-  const byAbout = { index: near, ended: false };
+  const byAbout = { index: near, ended: false, about: true };
   const between = linkBetween(name, from, to);
   if (!between) {
     return byAbout;
@@ -497,13 +499,13 @@ export function bringBeside(
   }
   const { about } = host;
   const level = (x: Pane, y: Pane) => placeBeside(name, x, y, about(x, y, anyPlane), anyPlane);
-  const together = [there, going(there)].some(x =>
-    [here, going(here)].some(y => {
-      const led = level(y, x);
-      return level(x, y)?.index === y.index || (led?.index === x.index && (back || !led.ended));
-    })
-  );
   const place = level(there, here);
+  // (lined up, a prior on its planning picture has led today nowhere)
+  const hasLed = (led: Found | null, x: Pane) =>
+    led?.index === x.index && (back || !led.ended) && led.about === place?.about;
+  const together = [there, going(there)].some(x =>
+    [here, going(here)].some(y => level(x, y)?.index === y.index || hasLed(level(y, x), x))
+  );
   if (place && !together) {
     host.send(goes, place.index, true);
   }
