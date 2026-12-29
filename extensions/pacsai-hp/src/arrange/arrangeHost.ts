@@ -29,6 +29,7 @@ import {
   type LateServices,
 } from './lateArrivals';
 import { getPriorUIDs } from '../priors/roleRegistry';
+import { forgetLinks } from '../sync/paneLink';
 import {
   currentReadingDock,
   readingViewerPlace,
@@ -140,6 +141,8 @@ export function arrangeCaseChanged(): void {
 export function hangingCaseEntered(readPresets: boolean, services?: LateServices): void {
   installArrangeHook();
   startHangingCase();
+  // Milestone 19, PR 2: how its exams roll together is the case's own.
+  forgetLinks();
   // Milestone 19: and while a finding is compared, or its images are on their way back.
   setLateHold(() => arrange?.isOpen() === true || currentReadingDock()?.comparing() === true);
   lateCaseEntered(readPresets, services);
@@ -179,5 +182,6 @@ function installArrangeHook(): void {
 /** The reading window's case is left: no preset applies until a case entry reads them again. */
 export function hangingCaseLeft(): void {
   suspendHangingPresets();
+  forgetLinks();
   lateCaseLeft();
 }

@@ -60,7 +60,8 @@ export type DockCommandId =
   | 'hold'
   | 'back'
   | 'microphone'
-  | 'compare';
+  | 'compare'
+  | 'link';
 const DOCK_COMMAND_IDS: readonly DockCommandId[] = [
   'mode-images',
   'mode-both',
@@ -69,6 +70,7 @@ const DOCK_COMMAND_IDS: readonly DockCommandId[] = [
   'back',
   'microphone',
   'compare',
+  'link',
 ];
 export const DOCK_KEYS: Readonly<Record<DockCommandId, readonly string[]>> = Object.freeze({
   'mode-images': READING_MODES[0].keys,
@@ -80,6 +82,8 @@ export const DOCK_KEYS: Readonly<Record<DockCommandId, readonly string[]>> = Obj
   microphone: READING_MIC_KEY.keys,
   // Milestone 19 (F108): none of its own, so that a report without Compare leaves the key alone
   compare: [],
+  // PR 2 (F110): nor without linked scrolling
+  link: [],
 });
 
 /** A key in the list's form ("alt+h", "f4"): modifiers in one order, then the key. */

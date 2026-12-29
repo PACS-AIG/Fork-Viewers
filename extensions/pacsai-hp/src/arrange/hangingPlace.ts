@@ -20,6 +20,7 @@ import { getBrowsingMode, previewBrowsingMode, type BrowsingMode } from '../alli
 import { getPriorUIDs, getSiblingUIDs, setComparisonRoles } from '../priors/roleRegistry';
 import { readingViewerServices } from '../readingDock/session';
 import type { HangingPlace } from '../readingDock/viewerPlace';
+import { holdLinks, restoreLinks, type HeldLinks } from '../sync/paneLink';
 import { runProtocolOver, type ArrangeHanging } from './arrangeSession';
 
 interface HeldHanging {
@@ -34,6 +35,8 @@ interface Held {
   hanging: HeldHanging | null;
   /** The grid a double-click goes back to from one pane made large. */
   oneUp: unknown;
+  /** PR 2 (F110): how the exams were linked, as the reader had lined them up. */
+  links: HeldLinks;
 }
 type Grid = { viewports: Map<string, { viewportId?: string; positionId?: string }> };
 
@@ -67,10 +70,12 @@ export const hangingPlace: HangingPlace = {
     ({
       hanging: hangingNow(),
       oneUp: useToggleOneUpViewportGridStore.getState().toggleOneUpViewportGridStore,
+      links: holdLinks(),
     }) satisfies Held,
 
   back: value => {
     const held = value as Held;
+    restoreLinks(held.links);
     useToggleOneUpViewportGridStore.getState().setToggleOneUpViewportGridStore(held.oneUp);
     const [was, is] = [held.hanging, hangingNow()];
     // (held before the case's prior, or the session's other studies, were found, there is no layout with them in it to

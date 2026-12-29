@@ -45,6 +45,9 @@ describe('loadIsland', () => {
     expect(await at({ measurementUse: true })).toMatchObject({ ok: true, measurementUse: true });
     expect(await at({})).not.toHaveProperty('measurementUse');
     expect(await at({ measurementUse: 'true' })).not.toHaveProperty('measurementUse');
+    // Milestone 19, PR 2 (F110)
+    expect(await at({ linkedScroll: true })).toMatchObject({ ok: true, linkedScroll: true });
+    expect(await at({ linkedScroll: 1 })).not.toHaveProperty('linkedScroll');
   });
 
   it('never imports when the app does not serve the island (WORKSPACE_VIEWER_HOST off)', async () => {

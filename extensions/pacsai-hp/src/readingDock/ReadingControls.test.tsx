@@ -16,6 +16,8 @@ const mockHandle = {
   toggleDictation: jest.fn(() => true),
 };
 let mockOptions: Record<string, (arg?: unknown) => void> = {};
+// The toolbar module's class names alone (its other parts are not drawn here).
+jest.mock('@ohif/ui-next', () => ({ utils: {} }));
 jest.mock(
   '/api/report-editor/report-editor.js',
   () => ({

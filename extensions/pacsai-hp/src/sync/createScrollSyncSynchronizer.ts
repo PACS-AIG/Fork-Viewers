@@ -1,12 +1,7 @@
-import {
-  getEnabledElementByViewportId,
-  Enums as CoreEnums,
-  utilities as csUtils,
-} from '@cornerstonejs/core';
-import { SynchronizerManager, Synchronizer } from '@cornerstonejs/tools';
-import { isPlacedByCode } from './placedByCode';
-
-const { createSynchronizer } = SynchronizerManager;
+import { Synchronizer } from '@cornerstonejs/tools';
+import { asFarDown } from '../readingDock/compareModel';
+import createFollowSynchronizer, { type About } from './followSynchronizer';
+import { fromOtherEnd, oppositeWays, placesOf, spanAt } from './stackPlaces';
 
 /**
  * Cross-study scroll synchronizer.
@@ -16,6 +11,10 @@ const { createSynchronizer } = SynchronizerManager;
  * (different study / frame of reference). This synchronizer instead maps the
  * scrolled slice *proportionally* by index, so scrolling the current series moves
  * the matching prior viewport even when their slice counts differ.
+ *
+ * Rev 11 milestone 19, PR 2 (29 Dec 2026; F110): the same way through the body, whichever end each
+ * is numbered from (on dev the two went opposite ways on a page of 7 cases in 22, nearly always the
+ * sagittals); and how the two exams are linked, which the reader sees and changes, is ./paneLink's.
  *
  * Registered as the `pacsaiscroll` sync type and attached per plane/sequence in
  * the comparison protocols (see buildCompareProtocol).
@@ -54,111 +53,18 @@ const warnBailOnce = (reason: string, srcId: string, tgtId: string, data?: unkno
   });
 };
 
+/** As far down the other stack as this image is down its own, so differing slice counts still track end to end. */
+export const about: About = (ids, index, others) => {
+  const places = placesOf(ids);
+  const { way } = spanAt(places, index);
+  const turned = oppositeWays(way, spanAt(placesOf(others), 0).way);
+  const from = turned ? fromOtherEnd(places, index, way) : index;
+  return asFarDown(from, ids.length, others.length);
+};
+
 export default function createScrollSyncSynchronizer(
   synchronizerName: string,
   _options?: Record<string, unknown>
 ): Synchronizer {
-  // Ping-pong guards: `updating` covers synchronous re-entry; `lastProgrammatic`
-  // covers the ASYNC echo — jumpToSlice fires STACK_NEW_IMAGE after `updating` has
-  // reset, so we also ignore the event that lands a viewport exactly where we just
-  // put it. The proportional round-trip isn't an exact fixed point for unequal slice
-  // counts, so at high event rates (cine / momentum / minimap drag) the idempotent
-  // check alone would let the panes nudge each other. (Same guard as the all-in-one
-  // synchronizer, ported ahead of the cine/minimap features.)
-  let updating = false;
-  const lastProgrammatic = new Map<string, { index: number; time: number }>();
-
-  const callback = (
-    _synchronizer: Synchronizer,
-    sourceViewport: { viewportId: string },
-    targetViewport: { viewportId: string }
-  ) => {
-    if (updating) {
-      return;
-    }
-
-    const source = getEnabledElementByViewportId(sourceViewport.viewportId)?.viewport as any;
-    const target = getEnabledElementByViewportId(targetViewport.viewportId)?.viewport as any;
-
-    // Stack viewports only — needs index getters and an element to scroll.
-    if (
-      !source?.getCurrentImageIdIndex ||
-      !source?.getImageIds ||
-      !target?.getCurrentImageIdIndex ||
-      !target?.getImageIds ||
-      !target?.element
-    ) {
-      warnBailOnce('not a stack viewport (volume hang / not enabled yet?)', sourceViewport.viewportId, targetViewport.viewportId, {
-        sourceIsStack: !!source?.getCurrentImageIdIndex,
-        targetIsStack: !!target?.getCurrentImageIdIndex,
-        sourceEnabled: !!source,
-        targetEnabled: !!target,
-      });
-      return;
-    }
-
-    const srcCount = source.getImageIds().length;
-    const tgtCount = target.getImageIds().length;
-    if (!srcCount || !tgtCount) {
-      warnBailOnce('empty image stack', sourceViewport.viewportId, targetViewport.viewportId, {
-        srcCount,
-        tgtCount,
-      });
-      return;
-    }
-
-    const srcIdx = source.getCurrentImageIdIndex();
-
-    // Echo suppression: ignore the STACK_NEW_IMAGE we caused by jumping THIS viewport
-    // (lands on the index we just set, within a short window) so the bidirectional
-    // sync doesn't ping-pong and jerk the pane the user is scrolling.
-    // NON-CONSUMING (expires by time, no delete-on-match): rebind cycles can leave
-    // duplicate element listeners (cs3d removeSource can't detach the real fn), so
-    // this callback may run several times per event — a single-shot delete would let
-    // the second invocation through to back-map the user's pane. A real user scroll
-    // lands on a different index and is never suppressed.
-    const echo = lastProgrammatic.get(sourceViewport.viewportId);
-    if (echo && echo.index === srcIdx && Date.now() - echo.time < 600) {
-      trace('echo suppressed', { viewportId: sourceViewport.viewportId, index: srcIdx });
-      return;
-    }
-
-    // A place put back (Return, Back): every pane has its own image already.
-    if (isPlacedByCode(sourceViewport.viewportId, srcIdx)) {
-      return;
-    }
-
-    // Proportional mapping so differing slice counts still track top-to-bottom.
-    const frac = srcCount > 1 ? srcIdx / (srcCount - 1) : 0;
-    const tgtIdx = Math.min(tgtCount - 1, Math.max(0, Math.round(frac * (tgtCount - 1))));
-
-    trace('map', {
-      source: sourceViewport.viewportId,
-      target: targetViewport.viewportId,
-      srcIdx,
-      srcCount,
-      tgtIdx,
-      tgtCount,
-    });
-
-    // Idempotent: if the target is already there, do nothing (also stops ping-pong).
-    if (tgtIdx === target.getCurrentImageIdIndex()) {
-      return;
-    }
-
-    // Remember this programmatic move so the target's resulting STACK_NEW_IMAGE
-    // (which fires async, after `updating` resets) is recognized as our echo.
-    lastProgrammatic.set(targetViewport.viewportId, { index: tgtIdx, time: Date.now() });
-    updating = true;
-    try {
-      // Use jumpToSlice (the same call the scrollbar uses) so it fires
-      // STACK_VIEWPORT_SCROLL — this keeps the scrollbar and instance-number
-      // overlay in sync, which a raw setImageIdIndex does not.
-      csUtils.jumpToSlice(target.element, { imageIndex: tgtIdx, debounceLoading: true });
-    } finally {
-      updating = false;
-    }
-  };
-
-  return createSynchronizer(synchronizerName, CoreEnums.Events.STACK_NEW_IMAGE, callback);
+  return createFollowSynchronizer(synchronizerName, about, { dead: warnBailOnce, trace });
 }

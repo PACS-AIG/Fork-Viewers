@@ -1,13 +1,22 @@
 /**
  * Rev 11 milestone 19, PR 1 (28 Dec 2026; F108): two studies beside each other for one finding.
  *
- * The pair goes up through the grid alone: two panes of its own, with no link between them, so each rolls
- * alone. The layout, its page, the browsing mode and the reader's presets are not touched, and the panes'
- * views are kept under names of their own, so the reader's come back as they were (viewerPlace.restore).
+ * The pair goes up through the grid alone: two panes of its own, each of which rolls alone. (PR 2, F110: with a
+ * link of their own that opens apart, where the reader may link them: sync/paneLink.ts.) The layout, its page, the
+ * browsing mode and the reader's presets are not touched, and the panes' views are kept under names of their own, so
+ * the reader's come back as they were (viewerPlace.restore).
  */
 import { isNonImageDisplaySet, isReadableSeries } from '../allinone/buildAllInOneDisplaySet';
 import { getBodyPart, getModalityFamily, ofOtherParts } from '../priors/metadata';
 import type { StudyLike } from '../priors/types';
+import {
+  COMPARE_LINK,
+  isComparedLinked,
+  linedLevel,
+  linksOffered,
+  openCompared,
+} from '../sync/paneLink';
+import { fromOtherEnd, oppositeWays, wayOf, type Vec3 } from '../sync/stackPlaces';
 import { getImageKernel } from '../utils/getImageKernel';
 import { getImagePlane } from '../utils/getImagePlane';
 import {
@@ -92,7 +101,12 @@ export function createComparePair(
   /** Each hang of the pair keeps its panes' views under a name of its own. */
   let hangs = 0;
   /** What was hung last, and the slice the prior's pane was put on. */
-  let last: { shown: PairShown; prior: DisplaySetLike; index: number } | null = null;
+  let last: {
+    studies: readonly [string, string];
+    shown: PairShown;
+    prior: DisplaySetLike;
+    index: number;
+  } | null = null;
   /** Studies all of whose series have come, as far as this asked for them; and those given up at so many of them,
    *  nothing more having come for a while. */
   const whole = new Set<string>();
@@ -199,9 +213,17 @@ export function createComparePair(
     const goesOneWay = looks.every(i => Math.abs(along(i) / far - i / end) < 0.25);
     return goesOneWay ? from.normal.map(x => x * far) : null;
   };
-  /** Whether two series are numbered from opposite ends. */
-  const opposite = (a: number[], b: number[]) =>
-    a.reduce((n, x, i) => n + x * b[i], 0) < -0.5 * Math.hypot(...a) * Math.hypot(...b);
+  /** Where a series' images lie. */
+  const placesIn = (d: DisplaySetLike) =>
+    instancesOf(d).map(i => {
+      const at = planeOf(i);
+      return at && { normal: at.normal as unknown as Vec3, centre: at.point as unknown as Vec3 };
+    });
+  /** Its images say where they lie: two such series can be lined up. (An ultrasound's do not.) */
+  const saysWhere = (d: DisplaySetLike): boolean => {
+    const places = placesIn(d);
+    return places.length > 1 && !!places[Math.floor(places.length / 2)];
+  };
   const reachBetween = (a: DisplaySetLike, b: DisplaySetLike): PairShown['reach'] => {
     if (ofOtherParts(studyOf(a), studyOf(b))) {
       return 'other-part';
@@ -218,10 +240,15 @@ export function createComparePair(
   };
   /** The slice of the prior as far down it as today's is down its own, whichever end each is numbered from. */
   const levelIn = (today: DisplaySetLike, at: number, prior: DisplaySetLike): number => {
-    const [mine, theirs] = [courseOf(today), courseOf(prior)];
-    const of = rollOf(today).length;
-    const from = mine && theirs && opposite(mine, theirs) ? of - 1 - at : at;
-    return asFarDown(from, of, rollOf(prior).length);
+    const [mine, theirs] = [placesIn(today), placesIn(prior)];
+    const way = wayOf(mine);
+    const from = oppositeWays(way, wayOf(theirs)) ? fromOtherEnd(mine, at, way) : at;
+    return asFarDown(from, rollOf(today).length, rollOf(prior).length);
+  };
+  /** Where the reader has lined the two exams up: the prior's slice at today's. Null: they have not, in that plane. */
+  const linedIn = (today: DisplaySetLike, at: number, prior: DisplaySetLike) => {
+    const [own, ids] = [today, prior].map(d => instancesOf(d).map(i => String(i?.imageId ?? '')));
+    return own.every(Boolean) && ids.every(Boolean) ? linedLevel(own, at, ids) : null;
   };
 
   /** The slice a pane is on its way to, else on. */
@@ -231,7 +258,8 @@ export function createComparePair(
   const goTo = (cs: NonNullable<ReturnType<typeof csOf>>, d: DisplaySetLike, index: number) => {
     const image = rollOf(d)[index];
     const id = image && imageIdIn(cs, d, image as ViewerImage);
-    if (id && sliceOf(cs) !== index) {
+    // (where it is on its way to is an old slice after a jump that was no roll, as the CT findings' own)
+    if (id && (sliceOf(cs) !== index || cs.getCurrentImageIdIndex?.() !== index)) {
       cs.setViewReference?.({ referencedImageId: id });
       cs.render?.();
     }
@@ -337,27 +365,37 @@ export function createComparePair(
         priors.map(d => ({ d, facts: factsOf(d, all) }))
       );
       const prior = named ?? (like as { d: Series }).d;
+      const lined = named ? null : linedIn(today.d, today.index, prior);
       const shown: PairShown = {
         state: 'up',
         exact: !!named,
         today: today.facts,
         prior: factsOf(prior, all),
         reach: reachBetween(today.d, prior),
+        ...(lined ? { lined: lined.ended ? 'past' : 'at' } : {}),
+        ...(linksOffered() && [today.d, prior].every(saysWhere) ? { links: true } : {}),
         partial: !complete(ask.priorStudy),
       };
       const index = named
         ? indexIn(prior, image as ViewerImage)
-        : levelIn(today.d, today.index, prior);
+        : (lined?.index ?? levelIn(today.d, today.index, prior));
       const window = windowOn(s, today.d);
       const sameKind = today.facts.modality === 'CT' && today.facts.kind === shown.prior?.kind;
       const until = Date.now() + VIEW_READY_MS;
+      // (a link the reader has made in it ends as a pane goes elsewhere, not where both stay as they are)
+      const apart = () => {
+        if (linksOffered()) {
+          openCompared(ask.study, ask.priorStudy);
+        }
+      };
       const stays = await hang(
         s,
         [
           { d: today.d, index: today.index, window },
           { d: prior, index, window: sameKind ? window : null },
         ],
-        turn.onHang()
+        turn.onHang(),
+        apart
       );
       // each to its slice as soon as it is there, once: the reader may roll one while the other's images come. A pane
       // that stays is where the reader has it (the two lined up, too) unless there is an image to go to.
@@ -368,9 +406,17 @@ export function createComparePair(
       if (!stays.prior || !stays.today || today.moves || named) {
         going.set(PRIOR, { d: prior, index });
       }
+      if (going.size) {
+        apart();
+      }
       const pane = going.has(PRIOR) ? null : csOf(s, PRIOR);
       shown.still = !going.size;
-      last = { shown, prior, index: (pane && sliceOf(pane)) ?? index };
+      last = {
+        studies: [ask.study, ask.priorStudy],
+        shown,
+        prior,
+        index: (pane && sliceOf(pane)) ?? index,
+      };
       let hung = false;
       while (turn.wanted() && going.size) {
         const { viewports } = s.viewportGridService.getState();
@@ -426,7 +472,8 @@ export function createComparePair(
   async function hang(
     s: ViewerServices,
     panes: Array<{ d: DisplaySetLike; index: number; window: ReturnType<typeof windowOn> }>,
-    over: boolean
+    over: boolean,
+    apart: () => void
   ): Promise<{ today: boolean; prior: boolean }> {
     const grid = s.viewportGridService.getState();
     const stays = panes.map(({ d }, i) => {
@@ -438,6 +485,7 @@ export function createComparePair(
       s.viewportGridService.setActiveViewportId(TODAY);
       return { today: true, prior: true };
     }
+    apart();
     const n = ++hangs;
     const viewports = panes.map(({ d, index, window }, i) => {
       const id = `pacsai-compare-${n}-${i}`;
@@ -463,7 +511,9 @@ export function createComparePair(
           viewportType: 'stack',
           toolGroupId: 'default',
           allowUnmatchedView: true,
-          syncGroups: [],
+          syncGroups: linksOffered()
+            ? [{ type: 'pacsaiscroll', id: COMPARE_LINK, source: true, target: true }]
+            : [],
           initialImageOptions: { index },
           // the view each pane is left with is kept under its own name, not over the reader's
           presentationIds: {
@@ -511,7 +561,9 @@ export function createComparePair(
     const s = services();
     const cs = s && csOf(s, PRIOR);
     const index = last ? indexIn(last.prior, image) : -1;
-    if (!cs || !last || index < 0 || sliceOf(cs) !== last.index) {
+    // (nor where the reader has rolled it, or has linked the two)
+    const theirs = !!last && isComparedLinked(...last.studies);
+    if (!cs || !last || index < 0 || sliceOf(cs) !== last.index || theirs) {
       return null;
     }
     goTo(cs, last.prior, index);

@@ -184,6 +184,9 @@ describe('what is said of the images', () => {
       untold: placeLine(shown({ reach: 'unknown' })),
       still: placeLine(shown({ still: true })),
       strayed: placeLine(shown({ exact: true }), true),
+      linkable: placeLine(shown({ links: true })),
+      linedUp: placeLine(shown({ links: true, lined: 'at', reach: 'other-range' })),
+      linedPast: placeLine(shown({ links: true, lined: 'past' })),
       modality: placeLine(shown({ prior: ct({ modality: 'MR' }) })),
       none: placeLine(shown({ state: 'none', today: null, prior: null })),
       failed: placeLine(shown({ state: 'failed', today: null, prior: null })),
@@ -204,6 +207,11 @@ describe('what is said of the images', () => {
       untold: 'Nothing in the images tells the level. Roll the prior to line it up.',
       still: 'Both stay where you have them: no image is known for this finding. Roll them to it.',
       strayed: 'One of the two panes shows another exam now. Return, or compare again.',
+      // PR 2 (F110): where the reader may link the panes, and has
+      linkable:
+        'Opened at about the same level. Roll the prior to line it up, then press Link here.',
+      linedUp: 'Opened at the level you lined up.',
+      linedPast: 'That scan ends before the level you lined up.',
       modality: 'That exam has no CT series: this is its MR.',
       none: 'That exam has no images here to compare.',
       failed: 'The images did not come up. Return, then compare again.',

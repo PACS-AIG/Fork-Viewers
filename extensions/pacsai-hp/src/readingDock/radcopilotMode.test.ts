@@ -5,6 +5,7 @@
  * objects) and what the mode adds.
  */
 const mockCalls: string[] = [];
+const mockStopLinkTool = jest.fn();
 const mockBase = {
   id: '@ohif/mode-longitudinal',
   routeName: 'viewer',
@@ -73,11 +74,15 @@ jest.mock('@ohif/extension-pacsai-hp', () => ({
   REFINE_TOOL_NAME: 'PacsaiRefine',
   REFINE_AVAILABLE_EVALUATOR: 'evaluate.pacsai.refineAvailable',
   registerRefineTool: jest.fn(),
+  // Milestone 19, PR 2 (F110): the panes' link marks and the menu's link.
+  linkOverlayItem: { id: 'pacsai-link-mark' },
+  LINK_OVERLAY_ITEM_ID: 'pacsai-link-mark',
+  watchLinkTool: jest.fn(() => mockStopLinkTool),
 }));
 
 import longitudinal from '@ohif/mode-longitudinal';
 // eslint-disable-next-line import/first
-import { hangingCaseEntered, hangingCaseLeft } from '@ohif/extension-pacsai-hp';
+import { hangingCaseEntered, hangingCaseLeft, watchLinkTool } from '@ohif/extension-pacsai-hp';
 import radcopilot, { RADCOPILOT_HOTKEYS_NAME } from '../../../../modes/radcopilot/src/index';
 import { currentReadingDock } from './session';
 // eslint-disable-next-line import/first
@@ -87,6 +92,7 @@ const services = () => {
   const sections: Record<string, string[]> = {};
   const buttons: unknown[] = [];
   const customizations: unknown[] = [];
+  const kept: Record<string, unknown> = { 'viewportOverlay.topRight': [{ id: 'role' }] };
   return {
     sections,
     buttons,
@@ -94,7 +100,11 @@ const services = () => {
     servicesManager: {
       services: {
         customizationService: {
-          setCustomizations: (c: unknown, scope?: unknown) => customizations.push({ c, scope }),
+          setCustomizations: (c: Record<string, { $set: unknown }>, scope?: unknown) => {
+            customizations.push({ c, scope });
+            Object.entries(c).forEach(([id, { $set }]) => (kept[id] = $set));
+          },
+          getCustomization: (id: string) => kept[id],
         },
         toolbarService: {
           addButtons: (b: unknown[]) => buttons.push(...b),
@@ -102,6 +112,7 @@ const services = () => {
             sections[name] = ids;
           },
         },
+        viewportGridService: { getActiveViewportId: () => 'default' },
       },
     },
   };
@@ -259,7 +270,11 @@ describe('the radcopilot mode', () => {
     const added: string[] = [];
     const servicesManager = {
       services: {
-        customizationService: { setCustomizations: () => undefined },
+        customizationService: {
+          setCustomizations: () => undefined,
+          getCustomization: () => undefined,
+        },
+        viewportGridService: {},
         toolbarService: {
           state: { buttonSections: sections },
           addButtons: (b: typeof buttons) => buttons.push(...b),
@@ -356,7 +371,39 @@ describe('the radcopilot mode', () => {
     const on = services();
     m.onModeEnter.call(m, { servicesManager: on.servicesManager });
     // The default scope (mode): cleared when the next mode enters.
-    expect(on.customizations).toEqual([{ c: { 'measurementTracking.prompts': { $set: false } }, scope: undefined }]);
+    expect(on.customizations[0]).toEqual({
+      c: { 'measurementTracking.prompts': { $set: false } },
+      scope: undefined,
+    });
+  });
+
+  it('milestone 19, PR 2: with the dock, the link marks under the panes’ tags, once, and the menu’s link until it leaves', () => {
+    const watch = watchLinkTool as jest.Mock;
+    const m = radcopilot.modeFactory({});
+    m.onModeExit.call(m, {}); // (the mode of the test before)
+    watch.mockClear();
+    mockStopLinkTool.mockClear();
+    m.onModeEnter.call(m, { servicesManager: services().servicesManager });
+    expect(watch).not.toHaveBeenCalled();
+    (window as { PACSAI_READING_DOCK?: unknown }).PACSAI_READING_DOCK = '1';
+    const on = services();
+    const { services: s } = on.servicesManager;
+    m.onModeEnter.call(m, { servicesManager: on.servicesManager });
+    m.onModeEnter.call(m, { servicesManager: on.servicesManager });
+    expect(s.customizationService.getCustomization('viewportOverlay.topRight')).toEqual([
+      { id: 'role' },
+      { id: 'pacsai-link-mark' },
+    ]);
+    expect(watch.mock.calls.map(([toolbar, active]) => [toolbar === s.toolbarService, active()])).toEqual(
+      [
+        [true, 'default'],
+        [true, 'default'],
+      ]
+    );
+    // (a case entered over another stops the one before)
+    expect(mockStopLinkTool).toHaveBeenCalledTimes(1);
+    m.onModeExit.call(m, {});
+    expect(mockStopLinkTool).toHaveBeenCalledTimes(2);
   });
 
   it("mounts the dock at the route's first render (onModeInit), whether or not images load, and only when on", async () => {

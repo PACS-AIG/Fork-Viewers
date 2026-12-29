@@ -38,6 +38,7 @@ import {
 } from '@ohif/extension-default';
 import { getBrowsingMode, previewBrowsingMode, storedBrowsingMode } from '../allinone/browsingMode';
 import { getPriorUIDs, getSiblingUIDs, setComparisonRoles } from '../priors/roleRegistry';
+import { COMPARE_LINK, forgetLinks, holdLinks, offerLinks, openCompared } from '../sync/paneLink';
 import { hangingPlace } from './hangingPlace';
 
 function mockPages(): Record<string, unknown> {
@@ -75,6 +76,19 @@ describe('the layout a place was held in', () => {
   it('is left alone while it is still up', () => {
     expect(hangingPlace.back(hangingPlace.now())).toBe(false);
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it('has how the exams were linked, put back with no layout hung again (PR 2, F110)', () => {
+    offerLinks(true);
+    openCompared('A', 'P1');
+    const links = holdLinks();
+    const held = hangingPlace.now();
+    forgetLinks();
+    expect(hangingPlace.back(held)).toBe(false);
+    expect(holdLinks()).toBe(links);
+    expect([...links.keys()][0]).toContain(COMPARE_LINK);
+    offerLinks(false);
+    forgetLinks();
   });
 
   it('is hung again at its page: after another page, another grid, another prior or another browsing mode', () => {

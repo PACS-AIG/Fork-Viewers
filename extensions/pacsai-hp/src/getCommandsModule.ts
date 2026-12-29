@@ -11,6 +11,8 @@ import { currentReadingDock, setReadingHotkeys } from './readingDock/session';
 // the case (no preset overrides it); another study focused starts its own.
 import { markCaseChoice, startHangingCase } from './arrange/presetStore';
 import { latchInteraction, lateFocusChanged } from './arrange/lateArrivals';
+import { askLink } from './sync/paneLink';
+import { LINK_COMMAND } from './toolbar/linkTool';
 
 const getCommandsModule = ({
   servicesManager,
@@ -162,11 +164,16 @@ const getCommandsModule = ({
         : false,
     toggleReadingMic: ({ evt }: { evt?: { repeat?: boolean } } = {}) =>
       evt?.repeat ? false : (currentReadingDock()?.toggleDictation() ?? false),
+    // Milestone 19, PR 2 (F110): the More tools menu's link (toolbar/linkTool.ts): of two exams, the panes' own; of
+    // one exam's series, OHIF's.
+    [LINK_COMMAND]: () =>
+      askLink('toggle') ?? commandsManager.runCommand('toggleSynchronizer', { type: 'imageSlice' }),
   };
 
   const definitions = {
     setReadingMode: readingActions.setReadingMode,
     toggleReadingMic: readingActions.toggleReadingMic,
+    [LINK_COMMAND]: readingActions[LINK_COMMAND],
     loadRelevantPriors: actions.loadRelevantPriors,
     selectPrior: actions.selectPrior,
     focusSessionStudy: actions.focusSessionStudy,

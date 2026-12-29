@@ -5,10 +5,11 @@
  * they are known to have been said on (the app's compareFinding.ts). The viewer finds the like series of that
  * prior, puts the two beside each other (comparePair.ts) and the words under them (compareStrip.ts).
  *
- * Nobody has confirmed that the two places are the same, so the panes are not linked, and what is known of the
- * level is said: the image the prior's own record names, else about the same level, else that the scans do not
- * cover the same, or that nothing tells it. Of how they opened, so that it stays true as the reader rolls. Never
- * "matched" or "registered": nothing is.
+ * Nobody has confirmed that the two places are the same, so the panes open unlinked, and what is known of the
+ * level is said: the image the prior's own record names, else the level at which the reader has lined the two
+ * exams up (PR 2, F110), else about the same level, else that the scans do not cover the same, or that nothing
+ * tells it. Of how they opened, so that it stays true as the reader rolls. Never "matched" or "registered":
+ * nothing is.
  */
 import type { ViewerImage } from './viewerPlace';
 
@@ -223,6 +224,10 @@ export interface PairShown {
   /** Another part of the body, the other side, or one scan much shorter than the other; 'unknown': nothing in the
    *  images tells their level (ultrasound, a radiograph, a clip). */
   reach: 'same' | 'other-part' | 'other-side' | 'other-range' | 'unknown';
+  /** The reader has lined the two exams up in this plane: the prior opened there, or its scan ends before it. */
+  lined?: 'at' | 'past';
+  /** The reader may link the two panes (sync/paneLink.ts): their marks say so. */
+  links?: boolean;
   /** Not all of that exam's series have come: what it does not have is not known. */
   partial?: boolean;
   /** Neither pane was moved for this finding: the two were up already, and no image is known for it. */
@@ -251,6 +256,11 @@ const REACHES: Readonly<Record<PairShown['reach'], string>> = {
 };
 
 const ROLL_IT = 'Roll the prior to line it up.';
+const ROLL_AND_LINK = 'Roll the prior to line it up, then press Link here.';
+const LINED: Readonly<Record<NonNullable<PairShown['lined']>, string>> = {
+  at: 'Opened at the level you lined up.',
+  past: 'That scan ends before the level you lined up.',
+};
 const STILL = 'Both stay where you have them: no image is known for this finding. Roll them to it.';
 
 /** Why the images above a prior's words are not (yet) that exam's; null: they are. */
@@ -294,6 +304,9 @@ export function placeLine(shown: PairShown | null, strayed = false): string {
       : '';
   // (a single picture has no level, and nothing to roll)
   const rolls = prior.images > 1 || (!!shown.still && today.images > 1);
-  const level = !rolls ? '' : shown.still ? STILL : `${REACHES[shown.reach]} ${ROLL_IT}`;
+  const opened = shown.lined
+    ? LINED[shown.lined]
+    : `${REACHES[shown.reach]} ${shown.links ? ROLL_AND_LINK : ROLL_IT}`;
+  const level = !rolls ? '' : shown.still ? STILL : opened;
   return [kind, level].filter(Boolean).join(' ');
 }

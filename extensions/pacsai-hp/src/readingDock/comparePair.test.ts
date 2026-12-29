@@ -4,6 +4,18 @@
  */
 jest.mock('@ohif/core', () => ({ classes: { ImageSet: class {} } }));
 
+import {
+  COMPARE_LINK,
+  endCompared,
+  forgetLinks,
+  goesAlone,
+  linkMarkOf,
+  offerLinks,
+  pressLink,
+  setLinkHost,
+  type Pane,
+} from '../sync/paneLink';
+import { setMetadataReader } from '../sync/stackPlaces';
 import { COMPARE_PANES } from './compareModel';
 import { createComparePair } from './comparePair';
 import type { ViewerImage } from './viewerPlace';
@@ -82,7 +94,10 @@ const idsOf = (d: Series): string[] =>
     : d.instances.map(i => i.imageId);
 
 function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: number }>) {
-  const views = new Map<string, { index: number; voiRange?: { lower: number; upper: number } }>();
+  const views = new Map<
+    string,
+    { index: number; target?: number; voiRange?: { lower: number; upper: number } }
+  >();
   const state = {
     layout: { numRows: 1, numCols: Object.keys(shown).length },
     viewports: new Map(
@@ -144,6 +159,8 @@ function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: n
           ? {
               getImageIds: () => idsOf(ds),
               getCurrentImageIdIndex: () => view.index,
+              // (cornerstone's: an old one after a jump that was no roll)
+              getTargetImageIdIndex: () => view.target ?? view.index,
               getCurrentImageId: () => idsOf(ds)[view.index],
               // (as a roll: a stack moved by its index alone keeps its scroll bar and its next roll behind)
               setImageIdIndex: () => {
@@ -151,6 +168,7 @@ function fakeViewer(sets: Series[], shown: Record<string, { ds: string; index: n
               },
               setViewReference: ({ referencedImageId }: { referencedImageId: string }) => {
                 view.index = idsOf(ds).indexOf(referencedImageId);
+                view.target = undefined;
               },
               getProperties: () => ({ voiRange: view.voiRange }),
               render: () => undefined,
@@ -325,6 +343,14 @@ describe('the two panes', () => {
     expect([f.at(TODAY)?.[1], f.at(PRIOR)?.[1]]).toEqual([59, 35]);
   });
 
+  it('asked for again after the CT findings took today elsewhere, goes to the finding’s image', async () => {
+    const f = fakeViewer(ALL, OPEN);
+    await f.show({ finding: f.image(axial, 30) });
+    Object.assign(f.views.get(TODAY)!, { index: 20, target: 30 });
+    await f.show({ finding: f.image(axial, 30) });
+    expect([f.at(TODAY)?.[1], f.at(PRIOR)?.[1]]).toEqual([30, 18]);
+  });
+
   it('for one whose image nobody knows, leaves the two where the reader has lined them up', async () => {
     const f = fakeViewer(ALL, OPEN);
     await f.show({ finding: f.image(axial, 30) });
@@ -461,6 +487,156 @@ describe('the level, as far as the images tell it', () => {
       const f = fakeViewer([axial, theirs], OPEN);
       expect((await f.show({ finding: f.image(axial, 30) })).reach).toBe('unknown');
     });
+  });
+});
+
+describe('how the two roll together (PR 2, F110)', () => {
+  // today 60 x 3 mm; the prior 36 x 5 mm, its space 20 mm lower for the same place
+  const prior = series(P, 1, { n: 36, step: 5 });
+  const all = [axial, prior];
+  const find = (id: string) =>
+    all.flatMap(d => d.instances).find(i => i.imageId === id) as Record<string, any> | undefined;
+  /** The panes as they are, for the marks. */
+  const seen = (f: ReturnType<typeof fakeViewer>) =>
+    setLinkHost({
+      panes: () =>
+        [...f.services.viewportGridService.getState().viewports.values()].flatMap((v: any) =>
+          (v.viewportOptions.syncGroups ?? []).map((g: any) => ({
+            viewportId: v.viewportId,
+            link: g.id,
+            anyPlane: false,
+          }))
+        ),
+      pane: id => {
+        const [ds, index] = f.at(id) ?? [];
+        const d = all.find(x => x.displaySetInstanceUID === ds);
+        return d ? { viewportId: id, ids: idsOf(d), index: index as number } : null;
+      },
+      isPrior: study => study === P,
+      about: (_, to) => to.index,
+      send: () => undefined,
+    });
+  const pane = (viewportId: string, d: Series, index: number) => ({
+    viewportId,
+    ids: idsOf(d),
+    index,
+  });
+  beforeEach(() => {
+    setMetadataReader((module, id) => {
+      const i = find(id);
+      return module === 'generalSeriesModule'
+        ? {
+            studyInstanceUID: i?.SeriesInstanceUID.startsWith(P) ? P : A,
+            seriesInstanceUID: i?.SeriesInstanceUID,
+          }
+        : {
+            frameOfReferenceUID: i?.SeriesInstanceUID.startsWith(P) ? 'SP' : 'SA',
+            rowCosines: i?.ImageOrientationPatient.slice(0, 3),
+            columnCosines: i?.ImageOrientationPatient.slice(3),
+            imagePositionPatient: i?.ImagePositionPatient,
+          };
+    });
+    offerLinks(true);
+    forgetLinks();
+  });
+  afterEach(() => {
+    offerLinks(false);
+    forgetLinks();
+  });
+
+  /** On one of their pages, the prior rolled to an image by itself beside today's. */
+  const linedUpOnAPage = (theirs: number, mine: number) => {
+    const panes: Record<string, Pane> = {
+      t: pane('t', axial, mine),
+      p: pane('p', prior, theirs),
+    };
+    setLinkHost({
+      panes: () => ['t', 'p'].map(viewportId => ({ viewportId, link: 'page', anyPlane: false })),
+      pane: id => panes[id],
+      isPrior: study => study === P,
+      about: () => 0,
+      send: () => undefined,
+    });
+    goesAlone('p', theirs);
+  };
+
+  it('opens apart, with a link of its own, and says how to line the two up', async () => {
+    const f = fakeViewer(all, OPEN);
+    seen(f);
+    expect(await f.show({ finding: f.image(axial, 30) })).toMatchObject({ links: true });
+    expect(f.layouts[0].viewports.map(v => v.viewportOptions.syncGroups)).toEqual(
+      [0, 1].map(() => [{ type: 'pacsaiscroll', id: COMPARE_LINK, source: true, target: true }])
+    );
+    expect([TODAY, PRIOR].map(linkMarkOf)).toEqual(['apart', 'apart']);
+  });
+  it('says nothing of it where the images do not say where they lie: two ultrasounds', async () => {
+    const us = (study: string) => {
+      const d = series(study, 1, { n: 20, modality: 'US' });
+      for (const i of d.instances) {
+        delete (i as { ImagePositionPatient?: unknown }).ImagePositionPatient;
+      }
+      return d;
+    };
+    const [mine, theirs] = [us(A), us(P)];
+    const f = fakeViewer([mine, theirs], { 'vp-0': OPEN['vp-0'] });
+    const shown = await f.show({ finding: f.image(mine, 5) });
+    expect([shown.state, shown.reach]).toEqual(['up', 'unknown']);
+    expect(shown).not.toHaveProperty('links');
+  });
+  it('linked by the reader before the words came, neither pane goes to the image they name', async () => {
+    const f = fakeViewer(all, OPEN);
+    seen(f);
+    await f.show({ finding: f.image(axial, 30) });
+    pressLink(PRIOR);
+    const at = f.at(PRIOR)?.[1];
+    expect(f.pair.toNamed(f.image(prior, 3))).toBeNull();
+    expect(f.at(PRIOR)?.[1]).toBe(at);
+    pressLink(PRIOR);
+    expect(f.pair.toNamed(f.image(prior, 3))).toMatchObject({ exact: true });
+  });
+  it('is as it was where linked scrolling is off', async () => {
+    offerLinks(false);
+    const f = fakeViewer(all, OPEN);
+    expect(await f.show({ finding: f.image(axial, 30) })).not.toHaveProperty('links');
+    expect(f.layouts[0].viewports.map(v => v.viewportOptions.syncGroups)).toEqual([[], []]);
+  });
+  it('opens at the level the reader has lined the two exams up at, on their pages or in it', async () => {
+    // on a page: today's 30th (-90 mm) beside the prior's 22nd (-110 mm)
+    linedUpOnAPage(22, 30);
+    const f = fakeViewer(all, OPEN);
+    seen(f);
+    expect(await f.show({ finding: f.image(axial, 30) })).toMatchObject({ lined: 'at' });
+    expect(f.at(PRIOR)?.[1]).toBe(22);
+    // in it, the reader makes it the 20th: another finding of the two goes by that, and they are apart again
+    f.views.get(PRIOR)!.index = 20;
+    pressLink(PRIOR);
+    expect(linkMarkOf(PRIOR)).toBe('here');
+    await f.show({ finding: f.image(axial, 45) });
+    expect(f.at(PRIOR)?.[1]).toBe(29);
+    expect(linkMarkOf(PRIOR)).toBe('apart');
+    // one that moves neither leaves the link the reader made
+    pressLink(PRIOR);
+    await f.show({ onScreen: f.image(axial, 45) });
+    expect(linkMarkOf(PRIOR)).toBe('here');
+    // over, the page's own is what is known
+    endCompared();
+    f.turn.over = false;
+    await f.show({ finding: f.image(axial, 30) });
+    expect(f.at(PRIOR)?.[1]).toBe(22);
+  });
+  it('says so where that scan has ended before the level', async () => {
+    linedUpOnAPage(35, 10);
+    const f = fakeViewer(all, OPEN);
+    expect(await f.show({ finding: f.image(axial, 50) })).toMatchObject({ lined: 'past' });
+    expect(f.at(PRIOR)?.[1]).toBe(35);
+  });
+  it('goes to the very image that report’s record names, lined up or not', async () => {
+    linedUpOnAPage(22, 30);
+    const f = fakeViewer(all, OPEN);
+    const shown = await f.show({ finding: f.image(axial, 30), named: f.image(prior, 7) });
+    expect(shown).toMatchObject({ exact: true });
+    expect(shown).not.toHaveProperty('lined');
+    expect(f.at(PRIOR)?.[1]).toBe(7);
   });
 });
 
