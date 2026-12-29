@@ -120,6 +120,8 @@ export type IslandLoadResult =
       build: string | null;
       /** Milestone 16: the app's `measurementUse` switch, as the flags said it at the load. */
       measurementUse?: boolean;
+      /** Milestone 19, PR 2 (F110): and its `linkedScroll` one. */
+      linkedScroll?: boolean;
     }
   | { ok: false; failure: IslandLoadFailure; detail?: string };
 
@@ -184,8 +186,14 @@ export async function loadIsland({
     return { ok: false, failure: 'ISLAND_VERSION_MISMATCH', detail: `${String(api)} v${String(version)}` };
   }
   const build = typeof m.ISLAND_BUILD === 'string' ? m.ISLAND_BUILD : null;
-  const measurementUse = (flags as { measurementUse?: unknown } | null)?.measurementUse === true;
-  return { ok: true, module: m, build, ...(measurementUse ? { measurementUse } : {}) };
+  const { measurementUse, linkedScroll } = flags as Record<string, unknown>;
+  return {
+    ok: true,
+    module: m,
+    build,
+    ...(measurementUse === true ? { measurementUse } : {}),
+    ...(linkedScroll === true ? { linkedScroll } : {}),
+  };
 }
 
 /** The launch the route carries (the worklist's Read click, phase 2), when valid. */

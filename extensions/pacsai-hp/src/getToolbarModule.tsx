@@ -3,6 +3,9 @@ import BrowsingModeDropdown from './toolbar/BrowsingModeDropdown';
 import activeViewportHasCT from './utils/activeViewportHasCT';
 import { ReadingControls } from './readingDock/ReadingControls';
 import { currentRefineStore } from './readingSystem/refine/refineCurrent';
+import { utils } from '@ohif/ui-next';
+import { linksOnScreen } from './sync/paneLink';
+import { LINK_EVALUATOR } from './toolbar/linkTool';
 
 /** Toolbar uiType id for the same-session study switcher. */
 export const SESSION_SWITCHER_UITYPE = 'pacsai.sessionSwitcher';
@@ -90,6 +93,15 @@ export default function getToolbarModule({ commandsManager, servicesManager }: w
           disabled,
           disabledText: disabled ? 'HU values require a CT viewport' : undefined,
         };
+      },
+    },
+    {
+      // Milestone 19, PR 2 (F110): the More tools menu's link is lit as the two exams on screen are linked; with
+      // no two there, OHIF's own evaluator before this one has said it.
+      name: LINK_EVALUATOR,
+      evaluate: () => {
+        const state = linksOnScreen();
+        return state ? { className: utils.getToggledClassName(state === 'linked') } : {};
       },
     },
     {

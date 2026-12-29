@@ -23,6 +23,8 @@
  *     fixed-width column, readingDock/seriesRail.ts); and the header's mark is
  *     the report's product, RadCopilot®, in place of the config's PACS AI,
  *     and its patient line gives way where the row is too narrow for it;
+ *   - with READING_DOCK on, while the report's app offers linked scrolling (milestone 19, PR 2):
+ *     a mark on each pane linked with another exam's, and "Image Slice Sync" as that link;
  *   - RS-36, with PACSAI_READING_SYSTEM_API set as well: the CT reading
  *     system's pane at the top of the report column, above the island
  *     (@ohif/extension-pacsai-hp readingSystem/).
@@ -62,6 +64,9 @@ import {
   REFINE_TOOL_NAME,
   REFINE_AVAILABLE_EVALUATOR,
   registerRefineTool,
+  linkOverlayItem,
+  LINK_OVERLAY_ITEM_ID,
+  watchLinkTool,
 } from '@ohif/extension-pacsai-hp';
 import { id } from './id';
 
@@ -138,6 +143,33 @@ function addRefineTool({ toolbarService, toolGroupService }: RefineToolServices)
   }
   // Announces the section (an id it holds already is not added again).
   toolbarService.createButtonSection('primary', [REFINE_TOOL_NAME]);
+}
+
+type PaneLinkServices = {
+  customizationService: {
+    getCustomization: (id: string) => unknown;
+    setCustomizations: (customizations: Record<string, unknown>) => void;
+  };
+  toolbarService: Parameters<typeof watchLinkTool>[0];
+  viewportGridService: { getActiveViewportId?: () => string | undefined };
+};
+let stopLinkTool: (() => void) | null = null;
+/** Milestone 19, PR 2 (29 Dec 2026; F110): the panes' link marks, under CURRENT and PRIOR, and the menu's link. Both show
+ *  nothing of it until the report's app offers it. */
+function addPaneLinks({
+  customizationService,
+  toolbarService,
+  viewportGridService,
+}: PaneLinkServices): void {
+  const corner = customizationService.getCustomization('viewportOverlay.topRight');
+  const items = Array.isArray(corner) ? (corner as Array<{ id?: string }>) : [];
+  if (!items.some(item => item?.id === LINK_OVERLAY_ITEM_ID)) {
+    customizationService.setCustomizations({
+      'viewportOverlay.topRight': { $set: [...items, linkOverlayItem] },
+    });
+  }
+  stopLinkTool?.();
+  stopLinkTool = watchLinkTool(toolbarService, () => viewportGridService.getActiveViewportId?.());
 }
 
 /** The route's study for the dock, outside React's render (the dock writes the DOM). */
@@ -338,6 +370,7 @@ function modeFactory({ modeConfiguration }: { modeConfiguration?: Record<string,
         if (readingSystemEnabled()) {
           addRefineTool(args.servicesManager.services as unknown as RefineToolServices);
         }
+        addPaneLinks(args.servicesManager.services as unknown as PaneLinkServices);
       }
       enterReadingRoute(args.servicesManager);
     },
@@ -345,6 +378,8 @@ function modeFactory({ modeConfiguration }: { modeConfiguration?: Record<string,
       // A case switch, an error route or leaving the mode: the dock decides
       // once the router has moved (readingDock.ts routeLeft).
       currentReadingDock()?.routeLeft();
+      stopLinkTool?.();
+      stopLinkTool = null;
       arrangeCaseChanged();
       hangingCaseLeft();
       base.onModeExit.call(this, args);

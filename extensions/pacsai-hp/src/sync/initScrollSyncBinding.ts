@@ -1,3 +1,5 @@
+import { placePanes } from './stackOpening';
+
 /**
  * Self-healing binder for the pacsai scroll syncs (compare 2-ups, multi-WL panes,
  * all-in-one compare).
@@ -168,6 +170,10 @@ function initScrollSyncBinding({
         }
       }
     });
+
+    // Rev 11 milestone 19, PR 2 (F110): two panes may stand beside each other only since the one
+    // between them changed.
+    placePanes();
 
     if (DEBUG && summary.length) {
       console.log('[pacsai-hp] scroll-sync state', summary);

@@ -271,7 +271,7 @@ export function setReadingTool(tool: { busy: () => boolean; letGo: () => void } 
 /**
  * Milestone 19: what hangs layouts and series, handed in at registration (this module loads without
  * it): the layout's half of a held place (arrange/hangingPlace.ts), and the two panes of a comparison
- * (./compareHost.ts).
+ * with how panes roll together (./compareHost.ts).
  */
 let hangingPlace: HangingPlace | null = null;
 export function setReadingHanging(place: HangingPlace | null): void {
@@ -279,7 +279,7 @@ export function setReadingHanging(place: HangingPlace | null): void {
 }
 export type ReadingCompare = Pick<
   ReadingDockDeps,
-  'comparePair' | 'comparedPrior' | 'compareEnded'
+  'comparePair' | 'comparedPrior' | 'compareEnded' | 'paneLinks'
 >;
 let readingCompare: ReadingCompare = {};
 export function setReadingCompare(parts: ReadingCompare): void {

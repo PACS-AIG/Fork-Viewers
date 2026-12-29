@@ -78,7 +78,10 @@ import { loadImageForVolume } from './readingSystem/anatomy/volumeLoader';
 import { ToolGroupManager as CsToolGroupManager } from '@cornerstonejs/tools';
 import { READING_MODES_UITYPE, REFINE_AVAILABLE_EVALUATOR } from './getToolbarModule';
 import initAllInOneAutoRefresh from './allinone/initAllInOneAutoRefresh';
+import initPaneLinks from './sync/initPaneLinks';
 import initScrollSyncBinding from './sync/initScrollSyncBinding';
+import { linkOverlayItem, LINK_OVERLAY_ITEM_ID } from './overlays/linkOverlayItem';
+import { watchLinkTool } from './toolbar/linkTool';
 import initMomentumScroll from './momentum/initMomentumScroll';
 import initPerfusion4DProvider from './perfusion/initPerfusion4DProvider';
 import registerHangingAttributes from './protocols/hangingAttributes';
@@ -208,6 +211,10 @@ const pacsaiHpExtension: Types.Extensions.Extension = {
     // displaySetService singleton persists across mode enter/exit).
     initAllInOneAutoRefresh({ servicesManager, extensionManager });
 
+    // Milestone 19, PR 2 (F110): what is linked and what each pane shows, for the links' marks and rules, before the
+    // links are bound.
+    initPaneLinks({ servicesManager });
+
     // Re-assert the all-in-one compare scroll-sync binding after each layout settles.
     // The stage's syncGroups are applied at ELEMENT_ENABLED, but the late-built
     // re-hangs mean synced stages are often reached by transitioning from a no-sync
@@ -249,6 +256,10 @@ export {
   patientInfoOverlayItems,
   clinicalContextOverlayItem,
   CLINICAL_CONTEXT_OVERLAY_ITEM_ID,
+  // Rev 11 milestone 19, PR 2 (F110): the panes' links, for the radcopilot mode.
+  linkOverlayItem,
+  LINK_OVERLAY_ITEM_ID,
+  watchLinkTool,
   getShownRole,
   formatStudyDateTime,
   formatDicomTimeHM,

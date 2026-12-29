@@ -4,6 +4,7 @@
  */
 import {
   IMAGES_BOTTOM_VAR,
+  LINK_ONCE_UP_LINE,
   NOT_IN_REPORT_LINE,
   NOTHING_TO_COMPARE_LINE,
   createReadingDock,
@@ -96,7 +97,7 @@ afterEach(async () => {
   jest.useRealTimers();
 });
 
-async function mounted({ report = true }: { report?: boolean } = {}) {
+async function mounted({ report = true, links = false } = {}) {
   let options = {} as Opts;
   const handle = {
     api: 'pacsai.reportIsland',
@@ -110,6 +111,7 @@ async function mounted({ report = true }: { report?: boolean } = {}) {
     returnToPlace: jest.fn(() => null),
     commands: jest.fn(() => [
       { id: 'compare', label: 'Compare', by: 'viewer', keys: ['alt+c'], spoken: true },
+      { id: 'link', label: 'Link', by: 'viewer', keys: ['alt+l'], spoken: true },
     ]),
     ...(report
       ? {
@@ -159,6 +161,11 @@ async function mounted({ report = true }: { report?: boolean } = {}) {
     strayed: jest.fn((_exams: readonly string[]) => at.strayed),
     toNamed: jest.fn((_image: unknown): PairShown | null => ({ ...UP, exact: true })),
   };
+  const paneLinks = {
+    offer: jest.fn(),
+    now: () => 'linked' as const,
+    ask: jest.fn((ask: string) => (ask === 'link' ? ('linked' as const) : ('apart' as const))),
+  };
   const comparedPrior = jest.fn();
   const compareEnded = jest.fn();
   const letGoOfTool = jest.fn();
@@ -169,6 +176,7 @@ async function mounted({ report = true }: { report?: boolean } = {}) {
         ok: true,
         build: 'test',
         measurementUse: true,
+        ...(links ? { linkedScroll: true } : {}),
         module: {
           ISLAND_API: 'pacsai.reportIsland',
           ISLAND_API_VERSION: 1,
@@ -182,6 +190,7 @@ async function mounted({ report = true }: { report?: boolean } = {}) {
     isErrorPath,
     viewerPlace: viewerPlace as never,
     comparePair: comparePair as never,
+    paneLinks,
     comparedPrior,
     compareEnded,
     toolBusy: () => at.busy,
@@ -203,6 +212,7 @@ async function mounted({ report = true }: { report?: boolean } = {}) {
     at,
     viewerPlace,
     comparePair,
+    paneLinks,
     comparedPrior,
     compareEnded,
     letGoOfTool,
@@ -220,6 +230,18 @@ const key = (code: string, over: Partial<KeyboardEventInit> = {}) =>
   );
 
 describe('a finding compared', () => {
+  it('and the images linked, in one breath: said to be next, the page it leaves let be; the key is of that page', async () => {
+    const f = await mounted({ links: true });
+    expect(f.options.onCompare(asked('c1'))).toBe(true);
+    expect(f.options.onLinkRequest('toggle')).toBe(true);
+    expect(f.paneLinks.ask).not.toHaveBeenCalled();
+    expect(f.d.getSnapshot().place.line).toBe(LINK_ONCE_UP_LINE);
+    key('KeyL');
+    expect(f.paneLinks.ask.mock.calls).toEqual([['toggle']]);
+    await flush();
+    f.options.onLinkRequest('link');
+    expect(f.paneLinks.ask).toHaveBeenLastCalledWith('link');
+  });
   it('shows both reports’ words at once, under the images, and the pair as soon as it is up', async () => {
     const f = await mounted();
     expect(stripEl().style.display).toBe('none');

@@ -1,13 +1,7 @@
-import {
-  getEnabledElementByViewportId,
-  Enums as CoreEnums,
-  utilities as csUtils,
-  metaData,
-} from '@cornerstonejs/core';
-import { SynchronizerManager, Synchronizer } from '@cornerstonejs/tools';
-import { isPlacedByCode } from './placedByCode';
-
-const { createSynchronizer } = SynchronizerManager;
+import { metaData } from '@cornerstonejs/core';
+import { Synchronizer } from '@cornerstonejs/tools';
+import createFollowSynchronizer, { type About } from './followSynchronizer';
+import { fromOtherEnd, oppositeWays, placesOf, spanAt } from './stackPlaces';
 
 /**
  * Plane-aware cross-study scroll synchronizer for the ALL-IN-ONE compare layout.
@@ -27,6 +21,10 @@ const { createSynchronizer } = SynchronizerManager;
  * same plane recurs in several non-contiguous runs, which made an earlier version of
  * this mapping skip the prior's later same-plane series. Grouping by plane collapses
  * each plane to one run, so the within-run sweep covers it fully.)
+ *
+ * Rev 11 milestone 19, PR 2 (29 Dec 2026; F110): the series it comes to goes the same way through the
+ * body as the one scrolled, whichever end each is numbered from; and once the reader has lined the two
+ * exams up, ./paneLink keeps that series and takes its level from there.
  *
  * Registered as the `pacsaiallinonescroll` sync type and attached to the all-in-one
  * current|prior compare stage (see buildCompareProtocol / hpAllInOne).
@@ -93,152 +91,71 @@ function planesFor(imageIds: string[]): Array<string | undefined> {
 const DEBUG_SYNC = true;
 let lastSyncLog = 0;
 
+const log = (what: string, detail: Record<string, unknown>) => {
+  if (DEBUG_SYNC && Date.now() - lastSyncLog > 800) {
+    lastSyncLog = Date.now();
+    console.log(`[pacsai-hp] allinone-sync ${what}`, detail);
+  }
+};
+
+export const aboutInPlane: About = (srcIds, srcIdx, tgtIds) => {
+  const srcPlanes = planesFor(srcIds as string[]);
+  const plane = srcPlanes[srcIdx];
+  const tgtPlanes = planesFor(tgtIds as string[]);
+
+  let tgtIdx = -1;
+  if (plane) {
+    // Where the user is within ALL the source's images of this plane (0..1). Grouped
+    // by plane, these are one contiguous block, so this tracks position within it.
+    const srcGroup: number[] = [];
+    for (let i = 0; i < srcPlanes.length; i++) {
+      if (srcPlanes[i] === plane) {
+        srcGroup.push(i);
+      }
+    }
+    const srcPos = Math.max(0, srcGroup.indexOf(srcIdx));
+    const frac = srcGroup.length > 1 ? srcPos / (srcGroup.length - 1) : 0;
+
+    // Sweep the LARGEST contiguous run of the same plane in the target, proportionally.
+    // On the plane-grouped composite this run IS the target's whole same-plane block,
+    // so the sweep covers the plane fully and stays monotonic within it.
+    let start = -1;
+    let len = 0;
+    let bestStart = -1;
+    let bestLen = 0;
+    for (let i = 0; i < tgtPlanes.length; i++) {
+      if (tgtPlanes[i] === plane) {
+        start = start < 0 ? i : start;
+        len += 1;
+        if (len > bestLen) {
+          bestLen = len;
+          bestStart = start;
+        }
+      } else {
+        start = -1;
+        len = 0;
+      }
+    }
+    if (bestLen > 0) {
+      tgtIdx = bestStart + Math.round(frac * (bestLen - 1));
+    }
+  }
+  // Fallback: plane unknown, or the target has none of it — plain proportional.
+  if (tgtIdx < 0) {
+    const frac = srcIds.length > 1 ? srcIdx / (srcIds.length - 1) : 0;
+    tgtIdx = Math.min(tgtIds.length - 1, Math.max(0, Math.round(frac * (tgtIds.length - 1))));
+  }
+  // The series it has come to, gone through the way the scrolled one goes.
+  const places = placesOf(tgtIds);
+  const { from, to, way } = spanAt(places, tgtIdx);
+  return oppositeWays(spanAt(placesOf(srcIds), srcIdx).way, way)
+    ? from + fromOtherEnd(places.slice(from, to + 1), tgtIdx - from, way)
+    : tgtIdx;
+};
+
 export default function createAllInOneScrollSynchronizer(
   synchronizerName: string,
   _options?: Record<string, unknown>
 ): Synchronizer {
-  // Ping-pong guards: `updating` covers synchronous re-entry; `lastProgrammatic`
-  // covers the ASYNC echo — jumpToSlice fires STACK_NEW_IMAGE after `updating` has
-  // reset, so we also ignore the event that lands a viewport exactly where we just
-  // put it (the within-plane round-trip isn't an exact fixed point, so the idempotent
-  // check alone let the panes nudge each other endlessly).
-  let updating = false;
-  const lastProgrammatic = new Map<string, { index: number; time: number }>();
-
-  const callback = (
-    _synchronizer: Synchronizer,
-    sourceViewport: { viewportId: string },
-    targetViewport: { viewportId: string }
-  ) => {
-    if (updating) {
-      return;
-    }
-
-    const source = getEnabledElementByViewportId(sourceViewport.viewportId)?.viewport as any;
-    const target = getEnabledElementByViewportId(targetViewport.viewportId)?.viewport as any;
-
-    if (
-      !source?.getCurrentImageIdIndex ||
-      !source?.getImageIds ||
-      !target?.getCurrentImageIdIndex ||
-      !target?.getImageIds ||
-      !target?.element
-    ) {
-      return;
-    }
-
-    const srcIds: string[] = source.getImageIds();
-    const tgtIds: string[] = target.getImageIds();
-    if (!srcIds?.length || !tgtIds?.length) {
-      return;
-    }
-
-    const srcIdx = source.getCurrentImageIdIndex();
-
-    // Echo suppression: ignore the STACK_NEW_IMAGE we caused by jumping THIS viewport
-    // (lands on the index we just set, within a short window) so the bidirectional sync
-    // doesn't ping-pong and jerk the pane the user is scrolling.
-    // NON-CONSUMING (expires by time, no delete-on-match): cs3d can't truly detach a
-    // synchronizer's element listener (removeSource removes the wrong fn ref), so
-    // stage-paging rebind cycles can leave DUPLICATE listeners that invoke this
-    // callback several times per event. A single-shot delete let the second
-    // invocation through to back-map the user's pane — which wrecked the within-plane
-    // mapping (rad-reported "plane-aware sync broken"). An expired-not-deleted entry
-    // suppresses every duplicate; a real user scroll lands on a different index and
-    // is never suppressed.
-    const echo = lastProgrammatic.get(sourceViewport.viewportId);
-    if (echo && echo.index === srcIdx && Date.now() - echo.time < 600) {
-      if (DEBUG_SYNC && Date.now() - lastSyncLog > 800) {
-        lastSyncLog = Date.now();
-        console.log('[pacsai-hp] allinone-sync echo suppressed', {
-          viewportId: sourceViewport.viewportId,
-          index: srcIdx,
-        });
-      }
-      return;
-    }
-
-    // A place put back (Return, Back): every pane has its own image already.
-    if (isPlacedByCode(sourceViewport.viewportId, srcIdx)) {
-      return;
-    }
-
-    const srcPlanes = planesFor(srcIds);
-    const plane = srcPlanes[srcIdx];
-    const tgtPlanes = planesFor(tgtIds);
-
-    let tgtIdx = -1;
-    if (plane) {
-      // Where the user is within ALL the source's images of this plane (0..1). Grouped
-      // by plane, these are one contiguous block, so this tracks position within it.
-      const srcGroup: number[] = [];
-      for (let i = 0; i < srcPlanes.length; i++) {
-        if (srcPlanes[i] === plane) {
-          srcGroup.push(i);
-        }
-      }
-      const srcPos = Math.max(0, srcGroup.indexOf(srcIdx));
-      const frac = srcGroup.length > 1 ? srcPos / (srcGroup.length - 1) : 0;
-
-      // Sweep the LARGEST contiguous run of the same plane in the target, proportionally.
-      // On the plane-grouped composite this run IS the target's whole same-plane block,
-      // so the sweep covers the plane fully and stays monotonic within it.
-      let start = -1;
-      let len = 0;
-      let bestStart = -1;
-      let bestLen = 0;
-      for (let i = 0; i < tgtPlanes.length; i++) {
-        if (tgtPlanes[i] === plane) {
-          start = start < 0 ? i : start;
-          len += 1;
-          if (len > bestLen) {
-            bestLen = len;
-            bestStart = start;
-          }
-        } else {
-          start = -1;
-          len = 0;
-        }
-      }
-      if (bestLen > 0) {
-        tgtIdx = bestStart + Math.round(frac * (bestLen - 1));
-      }
-    }
-    // Fallback: plane unknown, or the target has none of it — plain proportional.
-    if (tgtIdx < 0) {
-      const frac = srcIds.length > 1 ? srcIdx / (srcIds.length - 1) : 0;
-      tgtIdx = Math.min(tgtIds.length - 1, Math.max(0, Math.round(frac * (tgtIds.length - 1))));
-    }
-
-    if (DEBUG_SYNC && Date.now() - lastSyncLog > 800) {
-      lastSyncLog = Date.now();
-      console.log('[pacsai-hp] allinone-sync', {
-        plane,
-        planeMatched: plane ? tgtPlanes[tgtIdx] === plane : false,
-        srcIdx,
-        srcCount: srcIds.length,
-        tgtCount: tgtIds.length,
-        tgtIdx,
-      });
-    }
-
-    // Idempotent: if already there, do nothing (also stops the bidirectional ping-pong).
-    if (tgtIdx === target.getCurrentImageIdIndex()) {
-      return;
-    }
-
-    // Remember this programmatic move so the target's resulting STACK_NEW_IMAGE (which
-    // fires async, after `updating` resets) is recognized as our echo and ignored.
-    lastProgrammatic.set(targetViewport.viewportId, { index: tgtIdx, time: Date.now() });
-    updating = true;
-    try {
-      // jumpToSlice (the scrollbar's call) fires STACK_VIEWPORT_SCROLL so the scrollbar
-      // and instance-number overlay stay in sync, which a raw setImageIdIndex does not.
-      csUtils.jumpToSlice(target.element, { imageIndex: tgtIdx, debounceLoading: true });
-    } finally {
-      updating = false;
-    }
-  };
-
-  return createSynchronizer(synchronizerName, CoreEnums.Events.STACK_NEW_IMAGE, callback);
+  return createFollowSynchronizer(synchronizerName, aboutInPlane, { trace: log });
 }

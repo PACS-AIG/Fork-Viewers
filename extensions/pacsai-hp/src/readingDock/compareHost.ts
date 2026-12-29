@@ -1,11 +1,13 @@
 /**
  * Rev 11 milestone 19, PR 1 (28 Dec 2026; F108): this document's "Compare this finding", over the live
- * viewer. Handed to the reading dock at registration (session.ts setReadingCompare), which loads without it.
+ * viewer, and since PR 2 (F110) how its panes roll together. Handed to the reading dock at registration
+ * (session.ts setReadingCompare), which loads without it.
  */
 import { DicomMetadataStore } from '@ohif/core';
 import { releaseLateHold } from '../arrange/lateArrivals';
 import { setComparedPrior } from '../priors/roleRegistry';
 import { loadStudySeries, setComparedSwitch } from '../priors/selectPrior';
+import { askLink, endCompared, linksOnScreen, offerLinks } from '../sync/paneLink';
 import { createComparePair } from './comparePair';
 import { currentReadingDock, readingViewerServices, type ReadingCompare } from './session';
 import type { ViewerServices } from './viewerPlace';
@@ -24,7 +26,13 @@ export const readingCompare: ReadingCompare = {
         true,
     }
   ),
-  comparedPrior: setComparedPrior,
+  comparedPrior: study => {
+    setComparedPrior(study);
+    if (!study) {
+      endCompared();
+    }
+  },
   // a layout that waited for the comparison (images that arrived meanwhile) may go up
   compareEnded: releaseLateHold,
+  paneLinks: { offer: offerLinks, ask: askLink, now: linksOnScreen },
 };

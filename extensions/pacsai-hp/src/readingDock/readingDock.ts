@@ -43,6 +43,9 @@
  *     on, the line the reader has measured is told to the report once it is finished,
  *     with its own image; the report asks for an image back (onOpenImage), and Return
  *     puts the reader where they were (onReturnFromImage).
+ *   - Milestone 19, PR 2 (29 Dec 2026; F110): how today's images and a prior's roll together,
+ *     said on the panes and the reader's to end or to make (sync/paneLink.ts): by the panes' own
+ *     marks, the key of the report's list, or its words. While the app's `linkedScroll` is on.
  *   - Milestone 19, PR 1 (28 Dec 2026; F108): "Compare this finding". The report asks at a
  *     finding (its button, the words, or the key and the Images strip's button here, which ask
  *     it); the prior's like series goes up beside today's, each rolling alone (comparePair.ts),
@@ -134,6 +137,7 @@ import {
 import type { HeldView, OpenedImage, ViewerImage, ViewerPlace } from './viewerPlace';
 import { COMPARE_PANES, readCompared, type Compared, type PairShown } from './compareModel';
 import type { ComparePair } from './comparePair';
+import type { LinkAsk } from '../sync/paneLink';
 import { COMPARE_STRIP_PX, createCompareStrip } from './compareStrip';
 export { IMAGES_BOTTOM_VAR } from './readingStrip';
 
@@ -220,6 +224,8 @@ export interface ReadingDockSnapshot {
     asks: number;
     returns: number;
   };
+  /** Milestone 19, PR 2: whether the panes' links are offered, how those on screen are, and how often asked here. */
+  links: { on: boolean; state: 'linked' | 'apart' | null; asks: number };
   counts: { mounts: number; unmounts: number; setCases: number; refusedImages: number; settles: number; micKeys: number };
   /** Phase 2 (PR 3): "Report without images" opened from the cover. */
   reportOnlyOpens: number;
@@ -290,6 +296,14 @@ export interface ReadingDockDeps {
   comparedPrior?: (studyInstanceUid: string | null) => void;
   /** Milestone 19: a comparison is over and the images are back: what waited for that may go on. */
   compareEnded?: () => void;
+  /** Milestone 19, PR 2 (F110): how today's images and a prior's roll together (sync/paneLink.ts). `offer`: the panes say
+   *  so, and the reader may end it or make it. `ask` answers null where no two exams are on screen to link, and `already`
+   *  where they are as asked. */
+  paneLinks?: {
+    offer: (on: boolean) => void;
+    ask: (ask: LinkAsk) => 'linked' | 'apart' | 'already' | null;
+    now: () => 'linked' | 'apart' | null;
+  };
   /** Milestone 25, PR 6 (F05): the viewer's own hotkeys as OHIF has them now (label and
    *  keys), told to the island for the report's sign-key clash refusal. */
   viewerHotkeys?: () => ReadonlyArray<{ label: string; keys: readonly string[] }>;
@@ -420,6 +434,12 @@ export const LINE_SETTLE_MS = 120;
 
 /** Milestone 19: Compare asked for before the report can say what of. */
 export const NOTHING_TO_COMPARE_LINE = 'Nothing to compare yet: the report is not open';
+/** Milestone 19, PR 2: a link asked for where there is none to end or make, where it is as asked already, and in one breath
+ *  with a comparison, whose panes are not there yet to be lined up. */
+export const NOTHING_TO_LINK_LINE = 'Nothing to link: no earlier exam beside today’s images';
+export const LINKED_ALREADY_LINE = 'Linked already. To line them up, hold Alt and roll one';
+export const ROLLS_ALONE_LINE = 'Not linked: each rolls alone already';
+export const LINK_ONCE_UP_LINE = 'Each will roll alone: line them up, then say “link the images”';
 /** Milestone 19: an exam the viewer lists and the report does not. */
 export const NOT_IN_REPORT_LINE = 'That exam is not among the report’s earlier exams';
 
@@ -517,6 +537,9 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   // last told, the timer that waits for it to be finished, and where the reader was
   // before an image the report opened (one per case, apart from Hold's own place).
   let linesOn = false;
+  // Milestone 19, PR 2 (F110): whether the app offers linked scrolling (its switch, at the load), and the asks here.
+  let linksOn = false;
+  let linkAsks = 0;
   let toldLine: string | null = null;
   let lineTimer: ReturnType<Window['setTimeout']> | null = null;
   const ownImages: { away: WayBack | null } = { away: null };
@@ -898,6 +921,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       exact: compareUp() && comparing?.shown?.exact === true,
       ...compareCounts,
     },
+    links: { on: linksOn, state: linksOn ? (deps.paneLinks?.now() ?? null) : null, asks: linkAsks },
     counts: { ...counts },
     reportOnlyOpens,
     identity: toldIdentity
@@ -1215,6 +1239,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       return;
     }
     linesOn = result.ok === true && result.measurementUse === true;
+    linksOn = result.ok === true && result.linkedScroll === true && !!deps.paneLinks;
+    deps.paneLinks?.offer(linksOn);
     if (result.ok === false) {
       phase = 'failed';
       failure = result.failure;
@@ -1251,6 +1277,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         ...(deps.viewerPlace && deps.comparePair
           ? { onCompare: compare, onCompareEnd: returnFromCompare }
           : {}),
+        // PR 2 (F110): "link the images" and "unlink the images".
+        ...(linksOn ? { onLinkRequest: (ask: unknown) => askLinks(ask, true) } : {}),
         // F72: only a window the worklist opened can offer the next case.
         ...(channel ? { onOpenCase: openCase, onBackToWorklist: backToWorklist } : {}),
       });
@@ -1738,6 +1766,26 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     } catch (_) {
       /* the words stay under the images */
     }
+  };
+  /** Milestone 19, PR 2 (F110): the link of the exams on screen, by its key or its words (`said`). */
+  const askLinks = (ask: unknown, said = false): boolean => {
+    if (gone || !linksOn || (ask !== 'link' && ask !== 'unlink' && ask !== 'toggle')) {
+      return false;
+    }
+    linkAsks++;
+    // ("compare this finding and link the images": of the two that are coming, not of the page they leave)
+    if (said && comparing && !comparing.shown && compareUp()) {
+      showPlaceLine(LINK_ONCE_UP_LINE);
+      return true;
+    }
+    const now = deps.paneLinks?.ask(ask) ?? null;
+    if (!now) {
+      showPlaceLine(NOTHING_TO_LINK_LINE);
+    } else if (now === 'already') {
+      showPlaceLine(ask === 'unlink' ? ROLLS_ALONE_LINE : LINKED_ALREADY_LINE);
+    }
+    notify();
+    return true;
   };
   /** F05: the viewer's own hotkeys, so the report refuses a sign key one of them has. */
   function tellViewerKeys(): void {
@@ -2589,6 +2637,15 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       }
       return;
     }
+    // PR 2 (F110): and the link of the exams on screen, ended or made.
+    if (command === 'link' && linksOn && !inPopup(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) {
+        askLinks('toggle');
+      }
+      return;
+    }
     // F58: Alt+H holds the reader's place and Alt+B goes back to it, on the
     // whole page (a held key once).
     if (command === 'hold' || command === 'back') {
@@ -2711,6 +2768,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     comparing = null;
     followCompare();
     compareStrip.render(null);
+    linksOn = false;
+    deps.paneLinks?.offer(false);
     gridWatch?.disconnect();
     root.style.removeProperty(IMAGES_BOTTOM_VAR);
     publishParked('visible');

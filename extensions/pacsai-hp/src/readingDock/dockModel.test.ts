@@ -192,4 +192,14 @@ describe("the dock's keys from the report's command list (milestone 25, PR 6)", 
     expect(dockCommandOf(alt, listed([]))).toBeNull();
     expect(keyWords('alt+c')).toBe('Alt+C');
   });
+
+  it('nor the links’ key (PR 2)', () => {
+    const alt = press('KeyL', { altKey: true });
+    expect(dockCommandOf(alt, DOCK_KEYS)).toBeNull();
+    const keys = dockKeysOf([
+      { id: 'link', label: 'Link the images', by: 'viewer', keys: ['alt+l'], spoken: true },
+      { id: 'unlink', label: 'Unlink the images', by: 'viewer', keys: [], spoken: true },
+    ]);
+    expect(dockCommandOf(alt, keys)).toBe('link');
+  });
 });

@@ -34,16 +34,19 @@ type Sync = (s: unknown, from: { viewportId: string }, to: { viewportId: string 
 function panes(id: string) {
   const at: Record<string, number> = { [`${id}-now`]: 3, [`${id}-prior`]: 1 };
   const count = (v: string) => (v.endsWith('-now') ? 50 : 24);
+  const elements = Object.fromEntries(Object.keys(at).map(v => [v, { v }]));
   (getEnabledElementByViewportId as jest.Mock).mockImplementation((v: string) => ({
     viewport: {
       getCurrentImageIdIndex: () => at[v],
       getImageIds: () => Array.from({ length: count(v) }, (_, i) => `${v}:${i}`),
-      element: v,
+      element: elements[v],
     },
   }));
-  (csUtils.jumpToSlice as jest.Mock).mockImplementation((v: string, o: { imageIndex: number }) => {
-    at[v] = o.imageIndex;
-  });
+  (csUtils.jumpToSlice as jest.Mock).mockImplementation(
+    (element: { v: string }, o: { imageIndex: number }) => {
+      at[element.v] = o.imageIndex;
+    }
+  );
   return at;
 }
 
