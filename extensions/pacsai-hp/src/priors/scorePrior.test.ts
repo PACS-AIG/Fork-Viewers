@@ -3,7 +3,7 @@ import recency from './scorers/recency';
 import indication from './scorers/indication';
 import spineRegionGate, { DISQUALIFY } from './scorers/spineRegion';
 import scorePrior from './scorePrior';
-import { baseRegion, getBodyPart, getModality, getModalityFamily } from './metadata';
+import { baseRegion, getBodyPart, getModality, getModalityFamily, ofOtherParts } from './metadata';
 import { makeRanker, tierOfPrior } from './rankPriors';
 import { StudyLike } from './types';
 
@@ -325,6 +325,38 @@ describe('getBodyPart sources', () => {
     const s = study({ StudyDescription: 'cryptic exam code 123', BodyPartExamined: 'CHEST' });
     expect(getBodyPart(s)).toBe('chest');
   });
+});
+
+describe('ofOtherParts (milestone 19): two exams with no part of the body in common', () => {
+  const apart = (a: string, b: string) => [
+    ofOtherParts({ StudyDescription: a } as never, { StudyDescription: b } as never),
+    ofOtherParts({ StudyDescription: b } as never, { StudyDescription: a } as never),
+  ];
+  it.each([
+    ['CT ABDOMEN PELVIS', 'CT CHEST'],
+    ['MRI CERVICAL SPINE', 'MRI LUMBAR SPINE'],
+    ['CT HEAD', 'CTA NECK'],
+    ['XR KNEE LEFT', 'XR CHEST'],
+    ['MRI KNEE LEFT', 'MRI SHOULDER LEFT'],
+    ['XR HAND 3 VIEWS', 'XR FOOT 3 VIEWS'],
+    ['MRI THORACIC SPINE', 'MRI LUMBAR SPINE'],
+    ['MRI THORACIC SPINE', 'CT ABDOMEN PELVIS'],
+  ])('%s and %s', (a, b) => expect(apart(a, b)).toEqual([true, true]));
+  it.each([
+    ['CT CHEST ABDOMEN PELVIS', 'CT ABDOMEN PELVIS'],
+    ['CTA HEAD AND NECK', 'CTA NECK'],
+    ['CTA CORONARY', 'CT CHEST'],
+    ['MRI SPINE', 'MRI LUMBAR SPINE'],
+    ['MRI CERVICAL AND THORACIC SPINE', 'MRI THORACIC SPINE'],
+    ['PROBE', 'CT CHEST'],
+    ['CT ABDOMEN PELVIS', 'CT LUMBAR SPINE'],
+    ['CT PELVIS', 'CT SACRUM'],
+    ['CT CHEST', 'MRI T-SPINE'],
+    ['XR FEMUR LEFT', 'XR KNEE LEFT'],
+    ['XR HIP 2 VIEWS', 'CT PELVIS'],
+    ['US DUP LOWER EXT VENOUS', 'XR ANKLE'],
+    ['MRI EXTREMITY JOINT', 'MRI SHOULDER'],
+  ])('not %s and %s', (a, b) => expect(apart(a, b)).toEqual([false, false]));
 });
 
 describe('baseRegion', () => {

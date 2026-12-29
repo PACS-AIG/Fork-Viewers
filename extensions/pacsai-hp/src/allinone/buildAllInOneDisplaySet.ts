@@ -81,8 +81,9 @@ const NON_DIAGNOSTIC_RE =
  *     they trip cornerstone's RGB render path);
  *   - the 1-image junk series paired with CT/MR reformats. A lone CR/DX/MG/XA image
  *     IS the diagnostic projection, so single-image sets are KEPT for those modalities.
+ * Rev 11 milestone 19: the series "Compare this finding" chooses from, too.
  */
-function isEligible(ds: any): boolean {
+export function isReadableSeries(ds: any): boolean {
   if (!ds || ds.isAllInOne || ds.unsupported) {
     return false;
   }
@@ -268,7 +269,7 @@ export function syncAllInOneDisplaySets({
 
   const byStudy = new Map<string, any[]>();
   for (const ds of displaySetService.getActiveDisplaySets()) {
-    if (!isEligible(ds)) {
+    if (!isReadableSeries(ds)) {
       continue;
     }
     const uid = ds.StudyInstanceUID;

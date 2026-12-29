@@ -1,0 +1,30 @@
+/**
+ * Rev 11 milestone 19, PR 1 (28 Dec 2026; F108): this document's "Compare this finding", over the live
+ * viewer. Handed to the reading dock at registration (session.ts setReadingCompare), which loads without it.
+ */
+import { DicomMetadataStore } from '@ohif/core';
+import { releaseLateHold } from '../arrange/lateArrivals';
+import { setComparedPrior } from '../priors/roleRegistry';
+import { loadStudySeries, setComparedSwitch } from '../priors/selectPrior';
+import { createComparePair } from './comparePair';
+import { currentReadingDock, readingViewerServices, type ReadingCompare } from './session';
+import type { ViewerServices } from './viewerPlace';
+
+// Another prior picked on a pane of the comparison is that comparison's.
+setComparedSwitch(study => currentReadingDock()?.comparePrior(study) === true);
+
+export const readingCompare: ReadingCompare = {
+  comparePair: createComparePair(
+    () => readingViewerServices() as unknown as ViewerServices | null,
+    window,
+    {
+      load: loadStudySeries,
+      loaded: study =>
+        (DicomMetadataStore.getStudy(study) as { isLoaded?: boolean } | undefined)?.isLoaded ===
+        true,
+    }
+  ),
+  comparedPrior: setComparedPrior,
+  // a layout that waited for the comparison (images that arrived meanwhile) may go up
+  compareEnded: releaseLateHold,
+};

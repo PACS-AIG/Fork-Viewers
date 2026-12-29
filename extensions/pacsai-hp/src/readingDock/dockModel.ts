@@ -59,7 +59,8 @@ export type DockCommandId =
   | 'mode-report'
   | 'hold'
   | 'back'
-  | 'microphone';
+  | 'microphone'
+  | 'compare';
 const DOCK_COMMAND_IDS: readonly DockCommandId[] = [
   'mode-images',
   'mode-both',
@@ -67,6 +68,7 @@ const DOCK_COMMAND_IDS: readonly DockCommandId[] = [
   'hold',
   'back',
   'microphone',
+  'compare',
 ];
 export const DOCK_KEYS: Readonly<Record<DockCommandId, readonly string[]>> = Object.freeze({
   'mode-images': READING_MODES[0].keys,
@@ -76,6 +78,8 @@ export const DOCK_KEYS: Readonly<Record<DockCommandId, readonly string[]>> = Obj
   hold: ['alt+h'],
   back: ['alt+b'],
   microphone: READING_MIC_KEY.keys,
+  // Milestone 19 (F108): none of its own, so that a report without Compare leaves the key alone
+  compare: [],
 });
 
 /** A key in the list's form ("alt+h", "f4"): modifiers in one order, then the key. */
@@ -124,6 +128,13 @@ export function keyOfEvent(
   ].filter(Boolean);
   return [...mods, m[1].toLowerCase()].join('+');
 }
+
+/** A key of the list as the reader reads it: "Alt+C". */
+export const keyWords = (key: string): string =>
+  key
+    .split('+')
+    .map(k => k.charAt(0).toUpperCase() + k.slice(1))
+    .join('+');
 
 /** Which of the dock's commands this keydown is, by these keys; null: none. */
 export function dockCommandOf(

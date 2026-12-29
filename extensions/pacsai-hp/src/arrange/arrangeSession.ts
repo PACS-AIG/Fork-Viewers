@@ -254,6 +254,37 @@ interface Held {
   workspace: WorkspaceState | null;
 }
 
+/** Runs a protocol over the loaded studies as the viewer's own re-hangs do (milestone 19: a held
+ *  place's layout is put back so too, hangingPlace.ts). */
+export function runProtocolOver(
+  deps: Pick<ArrangeDeps, 'hanging' | 'displaySets' | 'getStudy'>,
+  protocolId: string,
+  stageIndex?: number
+): boolean {
+  const hps = deps.hanging();
+  if (!hps) {
+    return false;
+  }
+  const displaySets = deps.displaySets();
+  const active = hps.getActiveProtocol?.()?.activeStudy ?? null;
+  const uid = active?.StudyInstanceUID ?? hps.getState?.()?.activeStudyUID;
+  const activeStudy = (uid && deps.getStudy(uid)) || active || undefined;
+  const run = (options?: { stageIndex?: number }) =>
+    hps.run({ studies: hps.studies, displaySets, activeStudy }, protocolId, options ?? {});
+  try {
+    run(stageIndex !== undefined ? { stageIndex } : undefined);
+    return true;
+  } catch (_) {
+    // The stage asked for cannot be shown with these studies: the protocol's own first.
+    try {
+      run();
+      return true;
+    } catch (__) {
+      return false;
+    }
+  }
+}
+
 export function createArrange(deps: ArrangeDeps): Arrange {
   let held: Held | null = null;
   let note: string | null = null;
@@ -308,31 +339,8 @@ export function createArrange(deps: ArrangeDeps): Arrange {
     return activeStudyUID() === held.study && routeRef === held.routeStudyRef;
   };
 
-  /** Runs a protocol over the loaded studies as the viewer's own re-hangs do. */
-  const runProtocol = (protocolId: string, stageIndex?: number): boolean => {
-    const hps = deps.hanging();
-    if (!hps) {
-      return false;
-    }
-    const displaySets = deps.displaySets();
-    const active = hps.getActiveProtocol?.()?.activeStudy ?? null;
-    const uid = active?.StudyInstanceUID ?? activeStudyUID();
-    const activeStudy = (uid && deps.getStudy(uid)) || active || undefined;
-    const run = (options?: { stageIndex?: number }) =>
-      hps.run({ studies: hps.studies, displaySets, activeStudy }, protocolId, options ?? {});
-    try {
-      run(stageIndex !== undefined ? { stageIndex } : undefined);
-      return true;
-    } catch (_) {
-      // The stage asked for cannot be shown with these studies: the protocol's own first.
-      try {
-        run();
-        return true;
-      } catch (__) {
-        return false;
-      }
-    }
-  };
+  const runProtocol = (protocolId: string, stageIndex?: number): boolean =>
+    runProtocolOver(deps, protocolId, stageIndex);
 
   const matchedProtocols = (): ProtocolLike[] => {
     const hps = deps.hanging();

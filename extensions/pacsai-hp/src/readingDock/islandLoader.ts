@@ -96,6 +96,14 @@ export interface IslandHandleLike {
    *  once it is finished, with its own image (null: none); false when the report
    *  takes none. Told only while the app's `measurementUse` switch is on. */
   setMeasurement?: (line: ViewerLine | null) => boolean;
+  /** Optional in v1 (milestone 19, PR 1, 28 Dec 2026; F108): compare the finding the reader is at, with
+   *  this prior where one is named; again at the one on screen, back. The report answers through
+   *  `onCompare`, or says there why there is nothing to compare. False: it is not up to. */
+  compareFinding?: (priorStudyInstanceUid?: string) => boolean;
+  /** Optional in v1 (milestone 19): the comparison on screen, by its id (null: none). */
+  setComparing?: (id: string | null) => boolean;
+  /** Optional in v1 (milestone 19): the prior's report, at the words shown. False: there is none. */
+  openComparedReport?: () => boolean;
 }
 
 export interface IslandModuleLike {

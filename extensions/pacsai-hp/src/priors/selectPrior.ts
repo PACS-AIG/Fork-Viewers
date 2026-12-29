@@ -3,6 +3,7 @@ import { requestDisplaySetCreationForStudy } from '@ohif/extension-default';
 import {
   getPriorUIDs,
   getSiblingUIDs,
+  noteLoadedToCompare,
   setComparisonRoles,
 } from './roleRegistry';
 import { pinCase } from './pinCase';
@@ -107,12 +108,9 @@ export async function selectPrior({
     // madeInClient = false for the same reason the loader passes false: this is
     // background loading, and `true` makes the study-browser panel scroll itself
     // and pop accordions open as if the user had jumped to the study.
-    await requestDisplaySetCreationForStudy(
-      dataSource,
-      displaySetService,
-      studyInstanceUID,
-      false
-    );
+    // (one that Compare is loading is waited for: with a series of it here already, this would hang that one alone)
+    await (comparedLoads.get(studyInstanceUID) ??
+      requestDisplaySetCreationForStudy(dataSource, displaySetService, studyInstanceUID, false));
     // Before the roles: they are the CASE's, and they steer its hang.
     if (noLongerTheCase('display sets')) {
       return;
@@ -250,6 +248,37 @@ export function configurePriorSwitching(next: {
   managers = next;
 }
 
+/**
+ * Rev 11 milestone 19 (F108): on a pane of "Compare this finding" the switcher changes the prior of
+ * that comparison, in place, and the layout keeps its own (readingDock/compareHost.ts hands this in).
+ */
+let compareWith: ((studyInstanceUID: string) => boolean) | null = null;
+export function setComparedSwitch(next: ((studyInstanceUID: string) => boolean) | null): void {
+  compareWith = next;
+}
+
+/** The studies Compare is loading now. */
+const comparedLoads = new Map<string, Promise<boolean>>();
+
+/** Milestone 19: a study's series, asked for where none is here (or on their way for it already); nothing is hung. True
+ *  once all have come, false where it did not ask. */
+export function loadStudySeries(studyInstanceUID: string): Promise<boolean> {
+  const [dataSource] = managers?.extensionManager.getActiveDataSource() ?? [];
+  const displaySetService = managers?.servicesManager?.services?.displaySetService;
+  const under = comparedLoads.get(studyInstanceUID);
+  if (under || !dataSource || !displaySetService) {
+    return under ?? Promise.resolve(false);
+  }
+  noteLoadedToCompare(studyInstanceUID);
+  const load = Promise.resolve(
+    requestDisplaySetCreationForStudy(dataSource, displaySetService, studyInstanceUID, false)
+  )
+    .then(came => came !== undefined)
+    .finally(() => comparedLoads.delete(studyInstanceUID));
+  comparedLoads.set(studyInstanceUID, load);
+  return load;
+}
+
 /** Switch the compared prior from the UI (the on-image prior switcher). */
 export function requestPriorSwitch(opts: {
   studyInstanceUID?: string;
@@ -257,6 +286,9 @@ export function requestPriorSwitch(opts: {
 }): void {
   if (!managers) {
     console.warn('[pacsai-hp] prior switching not configured');
+    return;
+  }
+  if (opts.studyInstanceUID && compareWith?.(opts.studyInstanceUID)) {
     return;
   }
   void selectPrior({ ...managers, ...opts });

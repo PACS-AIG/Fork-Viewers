@@ -125,7 +125,7 @@ describe('the microphone key', () => {
  * Rev 11 milestone 25, PR 6 (F05: one definition per command): the dock's keys
  * from the report's command list, its own until the list answers.
  */
-import { DOCK_KEYS, dockCommandOf, dockKeysOf, keyOfEvent } from './dockModel';
+import { DOCK_KEYS, dockCommandOf, dockKeysOf, keyOfEvent, keyWords } from './dockModel';
 
 describe("the dock's keys from the report's command list (milestone 25, PR 6)", () => {
   const press = (
@@ -181,5 +181,15 @@ describe("the dock's keys from the report's command list (milestone 25, PR 6)", 
     expect(keys.microphone).toEqual(DOCK_KEYS.microphone);
     expect(dockKeysOf(undefined)).toEqual(DOCK_KEYS);
     expect(dockKeysOf({})).toEqual(DOCK_KEYS);
+  });
+
+  it("Compare's key is the report's to give: none until its list has one (milestone 19)", () => {
+    const alt = press('KeyC', { altKey: true });
+    expect(dockCommandOf(alt, DOCK_KEYS)).toBeNull();
+    const listed = (keys: string[]) =>
+      dockKeysOf([{ id: 'compare', label: 'Compare', by: 'viewer', keys, spoken: true }]);
+    expect(dockCommandOf(alt, listed(['alt+c']))).toBe('compare');
+    expect(dockCommandOf(alt, listed([]))).toBeNull();
+    expect(keyWords('alt+c')).toBe('Alt+C');
   });
 });

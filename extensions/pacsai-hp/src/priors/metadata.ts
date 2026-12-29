@@ -57,20 +57,17 @@ export function baseRegion(part: BodyPart): BodyPart {
 // would fall through to a generic 'spine'. Mirrors getImagePlane's letterBounded.
 const spineBounded = (body: string): RegExp => new RegExp(`(?<![a-z])(?:${body})(?![a-z])`, 'i');
 
+const SPINE_REGIONS: Array<[RegExp, BodyPart]> = [
+  [spineBounded('lumbar|lumbosacral|l[-_\\s]?spine|ls[-_\\s]?spine'), 'spine-lumbar'],
+  [spineBounded('thoracic\\s+spine|t[-_\\s]?spine|dorsal\\s+spine'), 'spine-thoracic'],
+  [spineBounded('cervical\\s+spine|c[-_\\s]?spine'), 'spine-cervical'],
+];
+const ANY_SPINE = spineBounded('spine|spinal|vertebr\\w*|myelogram');
+
 export function getSpineRegion(text: string): BodyPart | undefined {
-  if (spineBounded('lumbar|lumbosacral|l[-_\\s]?spine|ls[-_\\s]?spine').test(text)) {
-    return 'spine-lumbar';
-  }
-  if (spineBounded('thoracic\\s+spine|t[-_\\s]?spine|dorsal\\s+spine').test(text)) {
-    return 'spine-thoracic';
-  }
-  if (spineBounded('cervical\\s+spine|c[-_\\s]?spine').test(text)) {
-    return 'spine-cervical';
-  }
-  if (spineBounded('spine|spinal|vertebr\\w*|myelogram').test(text)) {
-    return 'spine';
-  }
-  return undefined;
+  return (
+    SPINE_REGIONS.find(([re]) => re.test(text))?.[1] ?? (ANY_SPINE.test(text) ? 'spine' : undefined)
+  );
 }
 
 /**
@@ -289,6 +286,57 @@ export function getBodyPart(study: StudyLike): BodyPart {
     return grouped;
   }
   return resolved;
+}
+
+/**
+ * Rev 11 milestone 19: which parts of the body a study's name covers, for telling two exams that have none in common.
+ * Finer than `getBodyPart`, which scores: a limb by its joints (a shoulder is no knee; a femur reaches the hip and the
+ * knee), and a stretch of the spine with the part of the trunk it lies in.
+ */
+const COVERS: Array<[RegExp, readonly string[]]> = (
+  [
+    ['cardiac|heart|coronary|echo', ['chest']],
+    ['hip', ['hip', 'pelvis']],
+    ['femur|thigh', ['hip', 'knee']],
+    ['knee|patella', ['knee']],
+    ['tibia|fibula|calf', ['knee', 'foot']],
+    ['ankle|foot|toe|calcaneus|heel', ['foot']],
+    ['leg|(?:lower|lw)[-_\\s]+ext\\w*', ['hip', 'knee', 'foot']],
+    ['shoulder|clavicle|scapula', ['shoulder']],
+    ['humerus', ['shoulder', 'elbow']],
+    ['elbow', ['elbow']],
+    ['forearm|radius|ulna', ['elbow', 'hand']],
+    ['wrist|hand|finger|thumb', ['hand']],
+    ['arm|(?:upper|up)[-_\\s]+ext\\w*', ['shoulder', 'elbow', 'hand']],
+    ['cervical[-_\\s]+spine|c[-_\\s]?spine', ['spine-cervical', 'neck']],
+    ['thoracic[-_\\s]+spine|dorsal[-_\\s]+spine|t[-_\\s]?spine', ['spine-thoracic', 'chest']],
+    ['lumbar|lumbosacral|ls?[-_\\s]?spine', ['spine-lumbar', 'abdomen', 'pelvis']],
+    ['lumbosacral|sacrum|sacral|coccyx|coccygeal', ['pelvis']],
+  ] as Array<[string, string[]]>
+).map(([words, parts]) => [anatomyBounded(words), parts]);
+/** Names that say no more than the kind of place: any of its parts may be meant. */
+const ANY_OF: Readonly<Record<string, readonly string[]>> = {
+  extremity: ['hip', 'knee', 'foot', 'shoulder', 'elbow', 'hand'],
+  spine: ['neck', 'chest', 'abdomen', 'pelvis'],
+};
+function partsOf(study: StudyLike): Set<string> {
+  const named = (said: unknown): Set<string> => {
+    const text = String(said ?? '');
+    const finer = COVERS.flatMap(([re, parts]) => (re.test(text) ? parts : []));
+    const known = BODY_PART_KEYWORDS.flatMap(([re, part]) =>
+      re.test(text) ? [part as string] : []
+    );
+    // (a limb, a spine or the heart named more closely: that alone)
+    const wide = known.filter(part => part !== 'cardiac' && !(finer.length && ANY_OF[part]));
+    return new Set([...finer, ...wide.flatMap(part => ANY_OF[part] ?? [part])]);
+  };
+  const said = named(study.StudyDescription);
+  return said.size ? said : named(study.BodyPartExamined);
+}
+/** Whether two exams have no part of the body in common, as far as both name one. */
+export function ofOtherParts(a: StudyLike, b: StudyLike): boolean {
+  const [mine, theirs] = [partsOf(a), partsOf(b)];
+  return mine.size > 0 && theirs.size > 0 && ![...mine].some(part => theirs.has(part));
 }
 
 /** Parse a DICOM date (YYYYMMDD) into a millisecond timestamp, or undefined. */

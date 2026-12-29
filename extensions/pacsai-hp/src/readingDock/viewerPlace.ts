@@ -37,7 +37,14 @@
  * With the prior's viewport active, turning the wheel over it is enough, it is the one in
  * today's viewport beside it. The all-in-one holds several series, so the image names its
  * own; a reformat (sagittal, coronal) shows no one image, and names none.
+ *
+ * Rev 11 milestone 19, PR 1 (28 Dec 2026; F108, "an exact Return"): a held place also has which layout
+ * it was and whose prior it hung (`HangingPlace`, arrange/hangingPlace.ts), each pane's flip and
+ * inversion, and the links the reader turned on, none of which came back. What the reader does on the
+ * images while they are put back stands.
+ * What puts two studies beside each other for one finding is comparePair.ts.
  */
+import { classifyInteraction } from '../arrange/lateArrivals';
 import { placedByCode } from '../sync/placedByCode';
 import { seriesLabel, type SeriesSeen } from './placeModel';
 
@@ -45,6 +52,10 @@ interface GridViewport {
   viewportId: string;
   positionId?: string;
   displaySetInstanceUIDs?: string[];
+  viewportOptions?: {
+    syncGroups?: ReadonlyArray<string | { id?: string; type?: string }>;
+    presentationIds?: unknown;
+  };
   [k: string]: unknown;
 }
 interface GridState {
@@ -62,19 +73,26 @@ interface CsViewport {
   setViewReference?: (ref: unknown) => void;
   getViewPresentation?: (selector?: unknown) => unknown;
   setViewPresentation?: (presentation: unknown) => void;
-  getProperties?: () => { voiRange?: VoiRange } | undefined;
+  getProperties?: () => { voiRange?: VoiRange; invert?: boolean } | undefined;
   setProperties?: (properties: unknown) => void;
   getCurrentImageIdIndex?: () => number;
+  /** The slice a stack is on its way to. */
+  getTargetImageIdIndex?: () => number;
   getCurrentImageId?: () => string | undefined;
   getImageIds?: () => string[];
   /** A stack viewport's (a volume one has none). */
   setImageIdIndex?: (index: number) => unknown;
-  getCamera?: () => { viewPlaneNormal?: unknown } | undefined;
+  getCamera?: () =>
+    | { viewPlaneNormal?: unknown; flipHorizontal?: boolean; flipVertical?: boolean }
+    | undefined;
+  setCamera?: (camera: { flipHorizontal?: boolean; flipVertical?: boolean }) => void;
+  getRenderingEngine?: () => { id: string } | undefined;
   getDefaultActor?: () => unknown;
   getZoom?: () => number;
   render?: () => void;
+  element?: Element;
 }
-interface DisplaySetLike {
+export interface DisplaySetLike {
   displaySetInstanceUID: string;
   StudyInstanceUID?: string;
   SeriesNumber?: unknown;
@@ -85,7 +103,7 @@ interface DisplaySetLike {
   instances?: ReadonlyArray<InstanceLike | null | undefined>;
 }
 /** An image as OHIF holds it, as far as this reads it. */
-interface InstanceLike {
+export interface InstanceLike {
   imageId?: unknown;
   SOPInstanceUID?: unknown;
   InstanceNumber?: unknown;
@@ -144,6 +162,26 @@ export interface ViewerServices {
   measurementService?: {
     getMeasurements?: () => ReadonlyArray<MeasurementLike | null | undefined>;
   };
+  /** Milestone 19: what links panes to each other. */
+  syncGroupService?: {
+    getSynchronizersForViewport: (viewportId: string) => ReadonlyArray<LinkLike>;
+    getSynchronizerType: (link: LinkLike) => string | undefined;
+    addViewportToSyncGroup: (viewportId: string, engineId: string, group: unknown) => void;
+    removeViewportFromSyncGroup: (viewportId: string, engineId: string, id: string) => void;
+  };
+}
+interface LinkLike {
+  id: string;
+  hasSourceViewport: (engineId: string, viewportId: string) => boolean;
+  hasTargetViewport: (engineId: string, viewportId: string) => boolean;
+}
+/** Milestone 19: which layout is up, held with its images (arrange/hangingPlace.ts). */
+export interface HangingPlace {
+  now: () => unknown;
+  /** Puts it back where it is no longer so. True when that has hung a layout again. */
+  back: (held: unknown) => boolean;
+  /** The viewer remembers grids to come back to: none of them with these panes, `was` in their place. */
+  forget: (panes: readonly string[], was: unknown) => void;
 }
 
 /** Milestone 25, PR 6 (F61, F87): what the reader is looking at, as the island takes it (`setSelection`). */
@@ -228,7 +266,7 @@ export function sopInstanceOf(imageId: unknown, images?: DisplaySetLike['images'
 }
 
 // ---- milestone 16: an image and its scale -------------------------------------------------
-const instancesOf = (ds: DisplaySetLike | undefined) => ds?.instances ?? ds?.images ?? [];
+export const instancesOf = (ds: DisplaySetLike | undefined) => ds?.instances ?? ds?.images ?? [];
 const wholeNumber = (v: unknown): number | null => {
   const n = typeof v === 'string' && v.trim() ? Number(v) : v;
   return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : null;
@@ -286,7 +324,7 @@ function liesAcross(a: Ends, b: Ends): boolean {
   return at.every(x => x >= FROM_ITS_ENDS && x <= 1 - FROM_ITS_ENDS);
 }
 /** The plane an image lies on: its normal and a point of it. */
-function planeOf(
+export function planeOf(
   image: InstanceLike | null | undefined
 ): { normal: number[]; point: number[] } | null {
   const o = vector(image?.ImageOrientationPatient, 6);
@@ -298,7 +336,7 @@ function planeOf(
   return { normal, point };
 }
 /** The frame an imageId names (WADO-RS `/frames/3`, WADO-URI `frame=3`), else 1. */
-const frameOf = (imageId: string): number =>
+export const frameOf = (imageId: string): number =>
   Number(imageId.match(/\/frames\/(\d+)/)?.[1] ?? imageId.match(/[?&]frame=(\d+)/)?.[1] ?? 1);
 
 export interface HeldViewport {
@@ -312,12 +350,19 @@ export interface HeldViewport {
     presentation: unknown;
     voiRange: VoiRange | null;
     imageIndex: number | null;
+    /** Milestone 19: turned over, side for side or top for bottom, and shown inverted. */
+    flipped: readonly [boolean, boolean];
+    inverted: boolean;
   } | null;
+  /** Milestone 19: the links the reader turned on for it. */
+  links: ReadonlyArray<{ id: string; type: string; source: boolean; target: boolean }>;
 }
 
 export interface HeldView {
   grid: GridState;
   viewports: HeldViewport[];
+  /** Milestone 19: the layout it was (HangingPlace.now). */
+  hanging: unknown;
 }
 
 export interface ViewerPlace {
@@ -338,10 +383,18 @@ export interface ViewerPlace {
   /** Milestone 16: brings this image on screen: 'shown' once it is there, 'gone' when it is no longer
    *  here. It stops ('failed') as soon as `stillWanted` says no (Return pressed, another case). */
   openImage: (image: ViewerImage, stillWanted?: () => boolean) => Promise<OpenedImage>;
-  /** Puts the held images back; the series that could not be (no longer in the study). */
-  restore: (held: HeldView) => Promise<{ missing: string[] }>;
+  /** Puts the held images back; the series that could not be (no longer in the study). Milestone 19: it stops as
+   *  soon as `stillWanted` says no. `over`: the layout is put up even where the grid still reads as held (the
+   *  viewer's own state follows a layout just put up one render later). */
+  restore: (
+    held: HeldView,
+    stillWanted?: () => boolean,
+    over?: boolean
+  ) => Promise<{ missing: string[] }>;
   /** The study's series now (all studies' when none is named). */
   series: (studyInstanceUid: string | null) => SeriesSeen[];
+  /** Milestone 19: no grid the viewer remembers has these panes any more; the held one stands in. */
+  forget: (panes: readonly string[], held: HeldView | null) => void;
 }
 
 /** How long a viewport may take to show its series again before its view is left. */
@@ -367,10 +420,35 @@ const rangeOf = (r: VoiRange | undefined): VoiRange | null =>
     ? { lower: r.lower, upper: r.upper }
     : null;
 
-const sleep = (win: Window, ms: number) =>
+export const sleep = (win: Window, ms: number) =>
   new Promise<void>(resolve => win.setTimeout(resolve, ms));
 
-export function createViewerPlace(services: () => ViewerServices | null, win: Window): ViewerPlace {
+const flippedOf = (cs: CsViewport): [boolean, boolean] => {
+  const camera = cs.getCamera?.();
+  return [camera?.flipHorizontal === true, camera?.flipVertical === true];
+};
+
+/** The imageId of an image among a viewport's own, or null. */
+export const imageIdIn = (
+  cs: CsViewport,
+  ds: DisplaySetLike,
+  image: ViewerImage
+): string | null => {
+  const own = instancesOf(ds).find(i => i?.SOPInstanceUID === image.sopInstanceUid)?.imageId;
+  const ids = (cs.getImageIds?.() ?? []).filter(
+    id => id === own || sopInstanceOf(id) === image.sopInstanceUid
+  );
+  return ids.find(id => frameOf(id) === image.frame) ?? (ids.length === 1 ? ids[0] : null);
+};
+
+/** The scroll links, which sync/initScrollSyncBinding.ts binds from the layout by itself. */
+const SCROLL_LINKS = /^pacsai/;
+
+export function createViewerPlace(
+  services: () => ViewerServices | null,
+  win: Window,
+  hanging: HangingPlace | null = null
+): ViewerPlace {
   const csOf = (s: ViewerServices, viewportId: string): CsViewport | null => {
     try {
       return s.cornerstoneViewportService.getCornerstoneViewport(viewportId) ?? null;
@@ -390,9 +468,59 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
         voiRange: rangeOf(cs.getProperties?.()?.voiRange),
         imageIndex:
           typeof cs.getCurrentImageIdIndex === 'function' ? cs.getCurrentImageIdIndex() : null,
+        flipped: flippedOf(cs),
+        inverted: cs.getProperties?.()?.invert === true,
       };
     } catch (_) {
       return null;
+    }
+  };
+
+  /** Milestone 19: the links of a pane that are neither its layout's own nor the scroll links. */
+  const linksOf = (s: ViewerServices, vp: GridViewport): HeldViewport['links'] => {
+    const sync = s.syncGroupService;
+    const engine = csOf(s, vp.viewportId)?.getRenderingEngine?.()?.id;
+    if (!sync || !engine) {
+      return [];
+    }
+    const own = (vp.viewportOptions?.syncGroups ?? []).map(g =>
+      typeof g === 'string' ? g : (g.id ?? g.type)
+    );
+    try {
+      return sync.getSynchronizersForViewport(vp.viewportId).flatMap(link => {
+        const type = sync.getSynchronizerType(link);
+        return !type || SCROLL_LINKS.test(type) || own.includes(link.id)
+          ? []
+          : [
+              {
+                id: link.id,
+                type,
+                source: link.hasSourceViewport(engine, vp.viewportId),
+                target: link.hasTargetViewport(engine, vp.viewportId),
+              },
+            ];
+      });
+    } catch (_) {
+      return [];
+    }
+  };
+  /** Its links as held: those gone are made again, those since are ended. */
+  const relink = (s: ViewerServices, held: HeldViewport): void => {
+    const vp = s.viewportGridService.getState().viewports.get(held.viewportId);
+    const engine = csOf(s, held.viewportId)?.getRenderingEngine?.()?.id;
+    if (!vp || !engine) {
+      return;
+    }
+    const now = linksOf(s, vp);
+    try {
+      for (const link of now.filter(l => !held.links.some(h => h.id === l.id))) {
+        s.syncGroupService?.removeViewportFromSyncGroup(held.viewportId, engine, link.id);
+      }
+      for (const link of held.links.filter(h => !now.some(l => l.id === h.id))) {
+        s.syncGroupService?.addViewportToSyncGroup(held.viewportId, engine, link);
+      }
+    } catch (_) {
+      /* the panes are as held, not linked */
     }
   };
 
@@ -425,11 +553,13 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
         displaySetInstanceUIDs: uids,
         series: seriesLabel(ds?.SeriesNumber),
         view: viewOf(csOf(s, vp.viewportId)),
+        links: linksOf(s, vp),
       });
     }
     return {
       grid: { ...state, layout: { ...state.layout }, viewports: new Map(state.viewports) },
       viewports,
+      hanging: hanging?.now() ?? null,
     };
   };
 
@@ -467,16 +597,10 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     } catch (_) {
       /* the slice stays */
     }
-    try {
-      if (view.presentation && cs.setViewPresentation) {
-        cs.setViewPresentation(view.presentation);
-      }
-    } catch (_) {
-      /* zoom and pan stay */
-    }
+    applyPresentation(cs, view);
     try {
       if (view.voiRange && cs.setProperties) {
-        cs.setProperties({ voiRange: view.voiRange });
+        cs.setProperties({ voiRange: view.voiRange, invert: view.inverted });
       }
     } catch (_) {
       /* the window stays */
@@ -513,7 +637,8 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
       const hp = Array.isArray(held.pan) ? held.pan : null;
       const np = Array.isArray(now.pan) ? now.pan : null;
       const panOk = !hp || !np || (near(np[0], hp[0], 1e-3) && near(np[1], hp[1], 1e-3));
-      return zoomOk && panOk && near(now.rotation, held.rotation, 0.5);
+      const flipOk = flippedOf(cs).every((side, i) => side === view.flipped[i]);
+      return zoomOk && panOk && flipOk && near(now.rotation, held.rotation, 0.5);
     } catch (_) {
       return true;
     }
@@ -530,9 +655,14 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
           return false;
         }
       }
-      const voi = rangeOf(cs.getProperties?.()?.voiRange);
+      const now = cs.getProperties?.();
+      const voi = rangeOf(now?.voiRange);
       if (view.voiRange && voi) {
-        return voi.lower === view.voiRange.lower && voi.upper === view.voiRange.upper;
+        return (
+          voi.lower === view.voiRange.lower &&
+          voi.upper === view.voiRange.upper &&
+          (now?.invert === true) === view.inverted
+        );
       }
       return true;
     } catch (_) {
@@ -544,9 +674,12 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
   const showsView = (cs: CsViewport, view: NonNullable<HeldViewport['view']>): boolean =>
     showsSliceAndWindow(cs, view) && showsPresentation(cs, view);
 
-  /** The held zoom and pan only. */
-  const applyPresentation = (cs: CsViewport, view: NonNullable<HeldViewport['view']>) => {
+  /** The held zoom, pan and turn only (turned over first: that moves the image). */
+  function applyPresentation(cs: CsViewport, view: NonNullable<HeldViewport['view']>): void {
     try {
+      if (cs.setCamera && flippedOf(cs).some((side, i) => side !== view.flipped[i])) {
+        cs.setCamera({ flipHorizontal: view.flipped[0], flipVertical: view.flipped[1] });
+      }
       if (view.presentation && cs.setViewPresentation) {
         cs.setViewPresentation(view.presentation);
         cs.render?.();
@@ -554,7 +687,7 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     } catch (_) {
       /* zoom and pan stay */
     }
-  };
+  }
 
   const activate = (s: ViewerServices, viewportId: string | null | undefined) => {
     try {
@@ -566,10 +699,44 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
   };
 
-  const restore = async (held: HeldView): Promise<{ missing: string[] }> => {
+  const restore: ViewerPlace['restore'] = async (held, stillWanted = () => true, over = false) => {
+    // Milestone 19: what the reader does on the images meanwhile stands: the later looks leave the pane they work in
+    // alone, and every pane after a key or a control, which are of the whole viewer.
+    const theirs = new Set<string>();
+    const act = (e: Event) => {
+      if (classifyInteraction(e) === null) {
+        return;
+      }
+      const s = services();
+      const at = held.viewports.filter(
+        v => e.target instanceof Node && s && csOf(s, v.viewportId)?.element?.contains(e.target)
+      );
+      (at.length ? at : held.viewports).forEach(v => theirs.add(v.viewportId));
+    };
+    const ACTS = ['wheel', 'pointerdown', 'keydown'] as const;
+    ACTS.forEach(type => win.addEventListener(type, act, { capture: true, passive: true }));
+    try {
+      return await putBack(held, stillWanted, over, theirs);
+    } finally {
+      ACTS.forEach(type => win.removeEventListener(type, act, { capture: true }));
+    }
+  };
+  const putBack = async (
+    held: HeldView,
+    stillWanted: () => boolean,
+    over: boolean,
+    theirs: ReadonlySet<string>
+  ): Promise<{ missing: string[] }> => {
     const s = services();
     if (!s) {
       return { missing: [] };
+    }
+    // Milestone 19: the layout it was, hung again where it is not; the held grid goes over it at once.
+    let hungAgain = false;
+    try {
+      hungAgain = hanging?.back(held.hanging) === true;
+    } catch (_) {
+      hungAgain = false;
     }
     const missing = held.viewports.filter(v =>
       v.displaySetInstanceUIDs.some(uid => {
@@ -584,6 +751,8 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     const now = s.viewportGridService.getState();
     const nowViewports = [...now.viewports.values()];
     const sameGrid =
+      !hungAgain &&
+      !over &&
       now.layout.numRows === held.grid.layout.numRows &&
       now.layout.numCols === held.grid.layout.numCols &&
       held.viewports.every(v => {
@@ -629,13 +798,14 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     const toApply = held.viewports.filter(v => !missingIds.has(v.viewportId) && v.view);
     const ready = new Map<string, CsViewport>();
     const until = Date.now() + VIEW_READY_MS;
-    while (ready.size < toApply.length && Date.now() < until) {
+    while (ready.size < toApply.length && Date.now() < until && stillWanted()) {
       for (const v of toApply) {
         if (!ready.has(v.viewportId)) {
           const cs = shows(s, v);
           if (cs) {
             ready.set(v.viewportId, cs);
             apply(v.viewportId, cs, v.view as NonNullable<HeldViewport['view']>);
+            relink(s, v);
           }
         }
       }
@@ -644,30 +814,37 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
       }
     }
     // OHIF's own remembered view can land after the held one: checked once more.
+    const leftAlone = () => (stillWanted() ? toApply.filter(v => !theirs.has(v.viewportId)) : []);
+    /** Its zoom and pan alone, where the slice and window are still the held ones. */
+    const turnBack = (cs: CsViewport, view: NonNullable<HeldViewport['view']>) => {
+      if (showsSliceAndWindow(cs, view) && !showsPresentation(cs, view)) {
+        applyPresentation(cs, view);
+      }
+    };
     await sleep(win, VIEW_SETTLE_MS);
-    for (const v of toApply) {
+    for (const v of leftAlone()) {
       const cs = csOf(s, v.viewportId);
       const view = v.view as NonNullable<HeldViewport['view']>;
       if (cs && ready.has(v.viewportId) && !showsView(cs, view)) {
-        apply(v.viewportId, cs, view);
+        if (theirs.size) {
+          turnBack(cs, view); // (its slice may have followed the pane they work in)
+        } else {
+          apply(v.viewportId, cs, view);
+        }
       }
+      // (a pane OHIF set up again after its first look has lost the links put back)
+      relink(s, v);
     }
-    // Milestone 7: and once more, later, for the zoom and pan alone, where the
-    // slice and window are still the held ones (nothing the reader did since).
+    // Milestone 7: and once more, later, for the zoom and pan alone (a reader who
+    // has scrolled or windowed since is not pulled back).
     await sleep(win, VIEW_LATE_SETTLE_MS);
-    for (const v of toApply) {
+    for (const v of leftAlone()) {
       const cs = csOf(s, v.viewportId);
-      const view = v.view as NonNullable<HeldViewport['view']>;
-      if (
-        cs &&
-        ready.has(v.viewportId) &&
-        showsSliceAndWindow(cs, view) &&
-        !showsPresentation(cs, view)
-      ) {
-        applyPresentation(cs, view);
+      if (cs && ready.has(v.viewportId)) {
+        turnBack(cs, v.view as NonNullable<HeldViewport['view']>);
       }
     }
-    if (!sameGrid) {
+    if (!sameGrid && stillWanted() && !theirs.size) {
       activate(s, held.grid.activeViewportId);
     }
     return { missing: missing.map(v => v.series) };
@@ -954,15 +1131,6 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     return null;
   };
 
-  /** The imageId of an image among a viewport's own, or null. */
-  const imageIdIn = (cs: CsViewport, ds: DisplaySetLike, image: ViewerImage): string | null => {
-    const own = instancesOf(ds).find(i => i?.SOPInstanceUID === image.sopInstanceUid)?.imageId;
-    const ids = (cs.getImageIds?.() ?? []).filter(
-      id => id === own || sopInstanceOf(id) === image.sopInstanceUid
-    );
-    return ids.find(id => frameOf(id) === image.frame) ?? (ids.length === 1 ? ids[0] : null);
-  };
-
   /** The reference that takes a viewport to an image: the image itself in a stack; in a volume
    *  seen along the image's own axis, its plane. Null where the viewport cannot show it. */
   const referenceFor = (
@@ -1109,5 +1277,13 @@ export function createViewerPlace(services: () => ViewerServices | null, win: Wi
     }
   };
 
-  return { capture, restore, series, selection, line, seeLines, findImage, openImage };
+  const forget: ViewerPlace['forget'] = (panes, held) => {
+    try {
+      hanging?.forget(panes, held?.grid ?? null);
+    } catch (_) {
+      /* the viewer keeps what it remembers */
+    }
+  };
+
+  return { capture, restore, series, selection, line, seeLines, findImage, openImage, forget };
 }

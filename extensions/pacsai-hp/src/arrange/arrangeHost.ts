@@ -135,12 +135,13 @@ export function arrangeCaseChanged(): void {
  * for it (the case's re-hang waits for them, briefly); without, none applies.
  * PR 3: so does its interaction latch (lateArrivals.ts), watching the viewer's
  * hanging (`services`) with the dock on; automatic re-hangs also wait while
- * Arrange holds a preview.
+ * Arrange holds a preview, or a finding is compared (milestone 19).
  */
 export function hangingCaseEntered(readPresets: boolean, services?: LateServices): void {
   installArrangeHook();
   startHangingCase();
-  setLateHold(() => arrange?.isOpen() === true);
+  // Milestone 19: and while a finding is compared, or its images are on their way back.
+  setLateHold(() => arrange?.isOpen() === true || currentReadingDock()?.comparing() === true);
   lateCaseEntered(readPresets, services);
   if (readPresets) {
     void loadHangingPresets();

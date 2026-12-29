@@ -14,10 +14,11 @@ import {
   isReadingPath,
   type ReadingChannelDeps,
   type ReadingDock,
+  type ReadingDockDeps,
 } from './readingDock';
 import { loadIsland } from './islandLoader';
 import { signOutOfApp } from './appSignOut';
-import { createViewerPlace, type ViewerServices } from './viewerPlace';
+import { createViewerPlace, type HangingPlace, type ViewerServices } from './viewerPlace';
 
 declare global {
   interface Window {
@@ -262,10 +263,35 @@ export function readingViewerHotkeys(): Array<{ label: string; keys: string[] }>
  * Milestone 16, PR 1: whether a tool is being used on the images now (cornerstone's own
  * state, handed in at registration: this module loads without it).
  */
-let toolBusySource: (() => unknown) | null = null;
-export function setReadingToolBusy(source: (() => unknown) | null): void {
-  toolBusySource = typeof source === 'function' ? source : null;
+let toolInUse: { busy: () => boolean; letGo: () => void } | null = null;
+export function setReadingTool(tool: { busy: () => boolean; letGo: () => void } | null): void {
+  toolInUse = tool;
 }
+
+/**
+ * Milestone 19: what hangs layouts and series, handed in at registration (this module loads without
+ * it): the layout's half of a held place (arrange/hangingPlace.ts), and the two panes of a comparison
+ * (./compareHost.ts).
+ */
+let hangingPlace: HangingPlace | null = null;
+export function setReadingHanging(place: HangingPlace | null): void {
+  hangingPlace = place;
+}
+export type ReadingCompare = Pick<
+  ReadingDockDeps,
+  'comparePair' | 'comparedPrior' | 'compareEnded'
+>;
+let readingCompare: ReadingCompare = {};
+export function setReadingCompare(parts: ReadingCompare): void {
+  readingCompare = parts;
+}
+/** The images' place over the services the mode handed in. */
+const placeHere = () =>
+  createViewerPlace(() => viewerServices, window, {
+    now: () => hangingPlace?.now() ?? null,
+    back: held => hangingPlace?.back(held) === true,
+    forget: (panes, was) => hangingPlace?.forget(panes, was),
+  });
 
 /** Milestone 7 (Arrange): the same services, as the mode handed them in (null before). */
 export function readingViewerServices(): Record<string, unknown> | null {
@@ -279,7 +305,7 @@ export function readingViewerPlace(): ReturnType<typeof createViewerPlace> | nul
     return null;
   }
   if (!arrangePlace) {
-    arrangePlace = createViewerPlace(() => viewerServices, window);
+    arrangePlace = placeHere();
   }
   return arrangePlace;
 }
@@ -318,7 +344,8 @@ export function ensureReadingDock(): ReadingDock {
     channel: readingChannelDeps(),
     viewerUser: viewerUserSub,
     viewerUserIsApp,
-    toolBusy: () => toolBusySource?.() === true,
+    toolBusy: () => toolInUse?.busy() === true,
+    letGoOfTool: () => toolInUse?.letGo(),
     signOutOfApp: () =>
       signOutOfApp({
         fetchFn: (url, init) => window.fetch(url, init as RequestInit),
@@ -350,7 +377,8 @@ export function ensureReadingDock(): ReadingDock {
         REPORT_WINDOW,
         reportWindowFeatures(window.screen)
       ),
-    viewerPlace: createViewerPlace(() => viewerServices, window),
+    viewerPlace: placeHere(),
+    ...readingCompare,
     viewerHotkeys: readingViewerHotkeys,
   });
   installHarnessHook();

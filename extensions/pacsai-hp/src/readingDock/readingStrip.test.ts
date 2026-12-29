@@ -11,6 +11,7 @@ const strip = (over: Partial<StripState> = {}): StripState => ({
   sign: 'sign',
   blocker: null,
   line: null,
+  compare: null,
   ...over,
 });
 
@@ -147,5 +148,31 @@ describe('stripSnapshot', () => {
     expect(JSON.stringify(s)).not.toMatch(/effusion|1\.2\.840|ACC-7|CT HEAD/);
     expect(stripSnapshot(null, false)).toBeNull();
     expect(stripSnapshot(strip({ sign: 'held' }), false)?.actions).toEqual(['sign(off)']);
+  });
+});
+
+describe('Compare on the strip (milestone 19, F108)', () => {
+  it('is offered for the finding the report names, beside whatever Sign says', () => {
+    const at = (over: Partial<StripState>) => stripView(strip(over)).actions.map(a => a.id);
+    expect(at({ compare: 'A probe cyst.' })).toEqual(['compare', 'sign']);
+    expect(at({ compare: 'A probe cyst.', sign: 'review' })).toEqual(['compare', 'review']);
+    expect(at({ compare: null })).toEqual(['sign']);
+    expect(stripView(strip({ compare: 'A probe cyst.' })).actions[0]).toMatchObject({
+      label: '⇄ Compare',
+      title: 'Beside the prior: A probe cyst.',
+      disabled: false,
+    });
+  });
+  it('is none from a report that shipped before, or for what is no finding', () => {
+    const { compare: _, ...before } = strip();
+    expect(readStripState(before)?.compare).toBeNull();
+    expect(readStripState(strip({ compare: 7 as never }))?.compare).toBeNull();
+    expect(readStripState(strip({ compare: 'A probe cyst.' }))?.compare).toBe('A probe cyst.');
+  });
+  it('gives way to the report’s own line (words waiting, the next case)', () => {
+    const line = { code: 'WORDS_HELD', text: 'x', actions: [{ id: 'place', label: 'Place' }] };
+    expect(stripView(strip({ compare: 'A probe cyst.', line })).actions.map(a => a.id)).toEqual([
+      'line:place',
+    ]);
   });
 });

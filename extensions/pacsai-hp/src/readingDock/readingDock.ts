@@ -43,6 +43,11 @@
  *     on, the line the reader has measured is told to the report once it is finished,
  *     with its own image; the report asks for an image back (onOpenImage), and Return
  *     puts the reader where they were (onReturnFromImage).
+ *   - Milestone 19, PR 1 (28 Dec 2026; F108): "Compare this finding". The report asks at a
+ *     finding (its button, the words, or the key and the Images strip's button here, which ask
+ *     it); the prior's like series goes up beside today's, each rolling alone (comparePair.ts),
+ *     and both reports' words under them (compareStrip.ts). Return puts everything back as it
+ *     was before the first one. The report's caret and microphone are never touched.
  *   - F58 (29 Oct 2026): Hold / Back. "Hold" (or "save place", Alt+H) keeps
  *     where the reader is: the images through viewerPlace.ts (the grid and each
  *     viewport's series and view), the report through the island's
@@ -81,6 +86,7 @@ import {
   dockKeysOf,
   dockView,
   isDictationState,
+  keyWords,
   noticeText,
   type DictationState,
   type DockCommandId,
@@ -126,6 +132,9 @@ import {
   type SeriesSeen,
 } from './placeModel';
 import type { HeldView, OpenedImage, ViewerImage, ViewerPlace } from './viewerPlace';
+import { COMPARE_PANES, readCompared, type Compared, type PairShown } from './compareModel';
+import type { ComparePair } from './comparePair';
+import { COMPARE_STRIP_PX, createCompareStrip } from './compareStrip';
 export { IMAGES_BOTTOM_VAR } from './readingStrip';
 
 /** Above the viewer's layout and its viewport overlays, below its dialogs and menus (z-50). */
@@ -202,6 +211,15 @@ export interface ReadingDockSnapshot {
       waiting: number;
     } | null;
   };
+  /** Milestone 19: the comparison on screen (its prior by reference, no words), and how many there were. */
+  compare: {
+    on: boolean;
+    priorRef: string | null;
+    state: PairShown['state'] | 'opening' | null;
+    exact: boolean;
+    asks: number;
+    returns: number;
+  };
   counts: { mounts: number; unmounts: number; setCases: number; refusedImages: number; settles: number; micKeys: number };
   /** Phase 2 (PR 3): "Report without images" opened from the cover. */
   reportOnlyOpens: number;
@@ -266,12 +284,20 @@ export interface ReadingDockDeps {
   /** F58: the viewer's half of a held place (./viewerPlace); none: the images are not held.
    *  Milestone 25, PR 6: also what the reader is looking at (its `selection`), told to the island. */
   viewerPlace?: ViewerPlace;
+  /** Milestone 19 (F108): the two panes of a comparison (./comparePair); none: nothing is compared here. */
+  comparePair?: ComparePair;
+  /** Milestone 19: the prior compared, for its label and its mark in the series list (null: none). */
+  comparedPrior?: (studyInstanceUid: string | null) => void;
+  /** Milestone 19: a comparison is over and the images are back: what waited for that may go on. */
+  compareEnded?: () => void;
   /** Milestone 25, PR 6 (F05): the viewer's own hotkeys as OHIF has them now (label and
    *  keys), told to the island for the report's sign-key clash refusal. */
   viewerHotkeys?: () => ReadonlyArray<{ label: string; keys: readonly string[] }>;
   /** Milestone 16, PR 1: true while a tool is being used on the images (a line being
    *  drawn, click then click included, or one of its ends moved): it is not finished. */
   toolBusy?: () => boolean;
+  /** Milestone 19: gives up a line half drawn. Its pane gone from under it, the mouse would do nothing any more. */
+  letGoOfTool?: () => void;
   /**
    * 21 Oct: after Logout. Signed out: the window closes, else the app's sign-in
    * page; not signed out (no answer): the app's own sign-out page, which asks.
@@ -312,6 +338,10 @@ export interface ReadingDock {
   /** Milestone 16, PR 1 (MEAS-01): a line may have been drawn, changed, picked or
    *  deleted: told to the island once it is finished, while the app takes lines. */
   lineChanged: () => void;
+  /** Milestone 19 (F108): a pair is on screen or on its way, or the images are on their way back from one. */
+  comparing: () => boolean;
+  /** Milestone 19: the comparison on screen with this prior instead; false when there is none. */
+  comparePrior: (studyInstanceUid: string) => boolean;
   /** The caret back to the report (after a viewer control). */
   focusReport: () => boolean;
   /** The viewer's gear menu: the report's settings and its quiet_workspace
@@ -388,6 +418,32 @@ export const SELECTION_EVERY_MS = 100;
  *  this often while the reader is still drawing it. */
 export const LINE_SETTLE_MS = 120;
 
+/** Milestone 19: Compare asked for before the report can say what of. */
+export const NOTHING_TO_COMPARE_LINE = 'Nothing to compare yet: the report is not open';
+/** Milestone 19: an exam the viewer lists and the report does not. */
+export const NOT_IN_REPORT_LINE = 'That exam is not among the report’s earlier exams';
+
+/** Where the reader was, to come back to. `shown`: the mode they were taken to. */
+interface WayBack {
+  study: string;
+  view: HeldView | null;
+  mode: WorkspaceMode;
+  fallback: PaneRole | null;
+  shown: WorkspaceMode;
+}
+/** Milestone 19: a comparison, from the press to Return. */
+interface Comparing {
+  study: string;
+  ask: Compared;
+  /** Where the reader was before the first of them. */
+  place: WayBack;
+  /** The images are still the reader's own: that exam is on its way, or has none here. */
+  own: boolean;
+  /** And before an image the report opened in it. */
+  away: WayBack | null;
+  shown: PairShown | null;
+}
+
 const COVER_LOADING = 'Opening the report…';
 const COVER_SWITCHING = 'Opening the report for this study…';
 const COVER_SUBMITTING = 'Finishing the signature on the previous case…';
@@ -463,17 +519,20 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   let linesOn = false;
   let toldLine: string | null = null;
   let lineTimer: ReturnType<Window['setTimeout']> | null = null;
-  let away: {
-    study: string;
-    view: HeldView | null;
-    mode: WorkspaceMode;
-    fallback: PaneRole | null;
-    shown: WorkspaceMode;
-  } | null = null;
+  const ownImages: { away: WayBack | null } = { away: null };
   // The image asked for last (a Return, or a newer ask, ends the one before it), and a
   // return still settling, which would otherwise pull a newly opened image away.
   let imageAsk = 0;
   let returning: Promise<unknown> = Promise.resolve();
+  let returningTo: WayBack | null = null;
+  // Milestone 19 (F108): the comparison asked for last; what the report was told of it, and the strip of its panes;
+  // those that are over, whose words may still come; and a Return from one under way.
+  let comparing: Comparing | null = null;
+  let toldCompare: string | null = null;
+  let toldStrayed = false;
+  const overCompares = new Set<string>();
+  let returningPair = false;
+  const compareCounts = { asks: 0, returns: 0 };
   // Milestone 25, PR 6 (F05): the dock's own keys, as the report's command list gives them.
   let dockKeys: Readonly<Record<DockCommandId, readonly string[]>> = DOCK_KEYS;
   let identityTold = 0;
@@ -508,6 +567,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     mode: WorkspaceMode;
     reportRatio: number;
     series: SeriesSeen[];
+    comparing: Comparing | null;
   } | null = null;
   let placeLine: string | null = null;
   let placeLineTimer: number | null = null;
@@ -716,11 +776,32 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
           font: 'inherit',
           fontWeight: a.primary ? '600' : '400',
         });
+        if (a.title) {
+          b.title = a.title;
+        }
+        b.addEventListener('mousedown', e => e.preventDefault());
         b.addEventListener('click', () => onStripAction(a.id));
         return b;
       })
     );
   };
+
+  // Milestone 19 (F108): both reports' words, under the two panes.
+  const compareStrip = createCompareStrip(doc, {
+    back: () => void returnFromCompare(),
+    openReport: () => openComparedReport(),
+    pickPrior: study => void askCompare(study),
+  });
+  compareStrip.el.style.zIndex = String(DOCK_Z_INDEX);
+  const imagesGrid = () => doc.querySelector('[data-cy="viewport-grid"]');
+  const alignCompare = () => {
+    const box = imagesGrid()?.getBoundingClientRect();
+    if (box?.width) {
+      compareStrip.align(box.left, box.width);
+    }
+  };
+  const gridWatch =
+    typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => alignCompare());
 
   // ---- the channel's window ------------------------------------------------------
   function openerNow(): Window | null {
@@ -810,6 +891,13 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       backs: placeCounts.backs,
       lastBack: lastBack ? { ...lastBack } : null,
     },
+    compare: {
+      on: compareUp(),
+      priorRef: compareUp() && comparing ? studyRefFor(comparing.ask.prior.studyInstanceUid) : null,
+      state: compareUp() && comparing ? (comparing.shown?.state ?? 'opening') : null,
+      exact: compareUp() && comparing?.shown?.exact === true,
+      ...compareCounts,
+    },
     counts: { ...counts },
     reportOnlyOpens,
     identity: toldIdentity
@@ -865,9 +953,31 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     root.style.setProperty(IMAGES_WIDTH_VAR, `${view.imagesWidthPx}px`);
     // F55: the strip shows while the report is hidden (Images), the report up.
     stripShown = !!strip && phase === 'mounted' && viewerShown && !view.column.shown;
-    root.style.setProperty(IMAGES_BOTTOM_VAR, stripShown ? `${STRIP_HEIGHT_PX}px` : '0px');
-    stripEl.style.width = `${view.imagesWidthPx}px`;
+    const stripPx = stripShown ? STRIP_HEIGHT_PX : 0;
+    // Milestone 19: a comparison's words, above it, while the images are on screen.
+    followCompare();
+    const compared =
+      phase === 'mounted' && viewerShown && !view.parked && compareUp() ? comparing : null;
+    const comparePx = compared ? COMPARE_STRIP_PX : 0;
+    root.style.setProperty(IMAGES_BOTTOM_VAR, `${stripPx + comparePx}px`);
+    stripEl.style.width = compareStrip.el.style.width = `${view.imagesWidthPx}px`;
+    compareStrip.el.style.bottom = `${stripPx}px`;
     renderStrip();
+    compareStrip.render(
+      compared && {
+        ask: compared.ask,
+        shown: compared.shown,
+        strayed: toldStrayed,
+        // (at another finding, the key compares that one)
+        key: dockKeys.compare[0] && !strip?.compare ? keyWords(dockKeys.compare[0]) : null,
+      }
+    );
+    gridWatch?.disconnect();
+    const grid = compared ? imagesGrid() : null;
+    if (grid) {
+      gridWatch?.observe(grid);
+      alignCompare();
+    }
 
     place(column, view.column);
     (column as HTMLElement & { inert: boolean }).inert = !view.column.shown;
@@ -942,6 +1052,9 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       : s?.studyInstanceUid === islandStudy;
     if (s && ofShownCase) {
       signed = true;
+      if (comparing) {
+        void returnFromCompare();
+      }
     }
     if (s && ofShownCase && (s as { offer?: unknown }).offer === true) {
       // F72: the island offers the next case in its line: the window stays
@@ -1015,6 +1128,10 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       notify();
       return;
     }
+    if (id === 'compare') {
+      askCompare();
+      return;
+    }
     if (id === 'review' || id === 'show') {
       if (id === 'review') {
         stripCounts.reviews++;
@@ -1058,7 +1175,11 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         held = null;
         lastBack = null;
         // Milestone 16: and the way back from an image to the case it was opened in.
-        away = null;
+        ownImages.away = null;
+        // Milestone 19: and a comparison to its own.
+        comparing = null;
+        overCompares.clear();
+        endReturn();
         islandCase = null;
         signed = false;
         notices = [];
@@ -1082,7 +1203,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   const start = async () => {
     started = true;
     // The divider before the column: the Tab order follows the screen (images, divider, report).
-    doc.body.append(divider, column, goneLine, stripEl);
+    doc.body.append(divider, column, goneLine, stripEl, compareStrip.el);
     apply();
     let result: IslandLoadResult;
     try {
@@ -1125,6 +1246,10 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         // Milestone 16: the exact image a size in the report was measured on, and back.
         ...(linesOn && deps.viewerPlace?.openImage
           ? { onFindImage: findImage, onOpenImage: openImage, onReturnFromImage: returnFromImage }
+          : {}),
+        // Milestone 19 (F108): the finding the report compares, and back.
+        ...(deps.viewerPlace && deps.comparePair
+          ? { onCompare: compare, onCompareEnd: returnFromCompare }
           : {}),
         // F72: only a window the worklist opened can offer the next case.
         ...(channel ? { onOpenCase: openCase, onBackToWorklist: backToWorklist } : {}),
@@ -1241,6 +1366,12 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     if (gone) {
       return;
     }
+    if (
+      comparing &&
+      ((compareUp() ? comparing.ask.id : null) !== toldCompare || pairStrayed() !== toldStrayed)
+    ) {
+      apply();
+    }
     if (selectionTimer !== null) {
       selectionPending = true;
       return;
@@ -1328,24 +1459,14 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     if (!wanted()) {
       return 'failed';
     }
-    if (away?.study !== study) {
-      let held: HeldView | null = null;
-      try {
-        held = deps.viewerPlace.capture();
-      } catch (_) {
-        held = null;
-      }
-      away = { study, view: held, mode: requested, fallback, shown: requested };
-    }
-    // The report covers the images: they come up beside it where both fit, else in its place.
-    for (const mode of ['both', 'images'] as const) {
-      if (view?.mode === 'report' && setMode(mode, 'system')) {
-        away.shown = mode;
-      }
+    const from = compareUp() && comparing ? comparing : ownImages;
+    if (from.away?.study !== study) {
+      from.away = wayBack(study);
     }
     // (Images is refused until the report's microphone state is known: said, not opened out of sight.)
-    const opened =
-      view?.mode === 'report' ? 'failed' : await deps.viewerPlace.openImage(image, wanted);
+    const opened = bringImages(from.away)
+      ? await deps.viewerPlace.openImage(image, wanted)
+      : 'failed';
     if (opened !== 'shown' && wanted()) {
       void returnFromImage();
     }
@@ -1354,12 +1475,68 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   /** Back to where the reader was: the images, and the report alone if it was. A mode the
    *  reader chose since stays. False when there is no way back in the open case. */
   const returnFromImage = async (): Promise<boolean> => {
-    const at = away;
-    away = null;
+    const from = compareUp() && comparing ? comparing : ownImages;
+    const at = from.away;
+    from.away = null;
     imageAsk++;
     if (gone || !at || at.study !== routeStudy) {
       return false;
     }
+    await takeBack(at);
+    return true;
+  };
+  const viewNow = (): HeldView | null => {
+    try {
+      return deps.viewerPlace?.capture() ?? null;
+    } catch (_) {
+      return null;
+    }
+  };
+  /** Where the reader is now; or where a return still settling is taking them. */
+  const wayBack = (study: string): WayBack => ({
+    study,
+    view: returningTo?.study === study ? returningTo.view : viewNow(),
+    mode: requested,
+    fallback,
+    shown: requested,
+  });
+  /** The report covers the images: they come up beside it where both fit, else in its place. */
+  const bringImages = (at: WayBack): boolean => {
+    for (const mode of ['both', 'images'] as const) {
+      if (view?.mode === 'report' && setMode(mode, 'system')) {
+        at.shown = mode;
+      }
+    }
+    return view?.mode !== 'report';
+  };
+  let returns = 0;
+  /** A return still settling lets the images be. */
+  const endReturn = () => {
+    returns++;
+    returningTo = null;
+    returningPair = false;
+  };
+  /** Puts the images back. `over`: over a pair just put up, which the grid may not tell of yet. */
+  const restoreView = async (at: WayBack, over = false): Promise<string[]> => {
+    endReturn();
+    const mine = returns;
+    if (!at.view || !deps.viewerPlace) {
+      return [];
+    }
+    [returningTo, returningPair] = [at, over];
+    let missing: string[] = [];
+    try {
+      deps.letGoOfTool?.();
+      missing = (await deps.viewerPlace.restore(at.view, () => mine === returns, over)).missing;
+    } catch (_) {
+      missing = []; // (the images stay)
+    }
+    if (mine === returns) {
+      endReturn();
+    }
+    return missing;
+  };
+  const takeBack = async (at: WayBack, over = false): Promise<void> => {
     // The panes first, the images behind them. (Shown the images in the report's place, the
     // reader came back to the report by its mode: that is not another arrangement.)
     const cameBack = at.shown === 'images' && requested === 'report';
@@ -1367,18 +1544,200 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       fallback = at.fallback;
       setMode(at.mode, 'system');
     }
-    const back = async () => {
-      if (at.view && deps.viewerPlace) {
-        try {
-          await deps.viewerPlace.restore(at.view);
-        } catch (_) {
-          /* the images stay */
-        }
-      }
-    };
-    returning = back();
+    // (nothing to put back: a return before it still settles)
+    if (at.view) {
+      returning = restoreView(at, over);
+    }
     await returning;
+  };
+
+  // ---- milestone 19, PR 1 (F108): this finding, beside the prior's -----------------------------
+  /** Whether the comparison shows: while its panes do. A layout the reader chose since takes them off, and
+   *  Arrange's Cancel brings them back. (With no images of that exam, its words stand alone.) */
+  function compareUp(): boolean {
+    return (
+      !!comparing &&
+      comparing.study === routeStudy &&
+      (comparing.shown?.state !== 'up' || deps.comparePair?.onScreen() === true)
+    );
+  }
+  const pairStrayed = (): boolean =>
+    comparing?.shown?.state === 'up' &&
+    deps.comparePair?.strayed([comparing.study, comparing.ask.prior.studyInstanceUid]) === true;
+  /** Tells the report and the series list which comparison is on screen, when that changed. */
+  function followCompare(): void {
+    const on = compareUp() ? comparing : null;
+    const id = on?.ask.id ?? null;
+    toldStrayed = !!on && pairStrayed();
+    if (id === toldCompare) {
+      return;
+    }
+    toldCompare = id;
+    deps.comparedPrior?.(on?.ask.prior.studyInstanceUid ?? null);
+    try {
+      handle?.setComparing?.(id);
+    } catch (_) {
+      /* the report keeps what it was told last */
+    }
+    if (!id && comparing) {
+      // Its panes gone by another layout: that is where the reader reads on.
+      deps.viewerPlace?.forget(COMPARE_PANES, comparing.place.view);
+      deps.compareEnded?.();
+    }
+  }
+  /** The report's answer to Compare: what to put up, its words again once they have come, or one line saying
+   *  why there is nothing. */
+  const compare = (value: unknown): boolean => {
+    const line = (value as { line?: unknown } | null)?.line;
+    if (typeof line === 'string' && line.length <= 160) {
+      showPlaceLine(line);
+      return true;
+    }
+    const ask = readCompared(value, routeStudy);
+    if (gone || !ask || !routeStudy || !deps.comparePair) {
+      return false;
+    }
+    if (comparing?.ask.id === ask.id) {
+      comparing.ask = ask;
+      toNamedImage(comparing);
+      apply();
+      return true;
+    }
+    if (overCompares.has(ask.id)) {
+      return false; // (the words of one that is over)
+    }
+    compareCounts.asks++;
+    imageAsk++;
+    readDockKeys();
+    const was = compareUp() ? comparing : null;
+    // The same finding beside another prior: today's pane stays on the slice the reader has it on.
+    const { words, section } = ask.today;
+    const again =
+      !!was && !was.own && was.ask.today.words === words && was.ask.today.section === section;
+    endCompare();
+    comparing = {
+      study: routeStudy,
+      ask,
+      place: was?.place ?? wayBack(routeStudy),
+      own: was?.own ?? true,
+      away: was?.own ? was.away : null,
+      shown: null,
+    };
+    apply();
+    void hangPair(comparing, again);
     return true;
+  };
+  /** One that is over does not come back by its words. */
+  const endCompare = (): void => {
+    if (comparing) {
+      overCompares.add(comparing.ask.id);
+    }
+    comparing = null;
+  };
+  /** Puts the pair of this comparison up. `again`: today's pane has the finding on it already. */
+  const hangPair = async (now: Comparing, again: boolean): Promise<void> => {
+    const wanted = () => comparing === now && !gone && routeStudy === now.study;
+    const shown = bringImages(now.place)
+      ? await deps.comparePair?.show(
+          {
+            study: now.study,
+            finding: () => (again ? null : now.ask.today.image),
+            onScreen: () => deps.viewerPlace?.selection(now.study)?.image ?? null,
+            priorStudy: now.ask.prior.studyInstanceUid,
+            named: () => now.ask.prior.image,
+          },
+          {
+            wanted,
+            free: () => deps.toolBusy?.() !== true,
+            onHang: () => {
+              const over = !now.own;
+              // Where the reader is as the pair goes up: they may have read on while that exam came. (A return still
+              // settling is let be until then: its images are whole while they wait.)
+              if (now.own) {
+                now.place.view = now.away?.view ?? wayBack(now.study).view;
+              }
+              endReturn();
+              [now.own, now.away] = [false, null];
+              return over;
+            },
+          }
+        )
+      : undefined;
+    if (wanted()) {
+      now.shown = shown ?? {
+        state: 'failed',
+        exact: false,
+        today: null,
+        prior: null,
+        reach: 'same',
+      };
+      toNamedImage(now);
+      apply();
+    }
+  };
+  /** The image that report's record names, heard of once its words had come. */
+  const toNamedImage = (now: Comparing): void => {
+    const named = now.shown?.state === 'up' && !now.shown.exact ? now.ask.prior.image : null;
+    now.shown = (named && deps.comparePair?.toNamed(named)) || now.shown;
+  };
+  /** Everything as it was before the first comparison: the images, and the report alone if it was. */
+  const returnFromCompare = async (): Promise<boolean> => {
+    const was = compareUp() ? comparing : null;
+    if (!was || gone) {
+      return false;
+    }
+    endCompare();
+    imageAsk++;
+    compareCounts.returns++;
+    // The strip goes first: the images are put back into the room they had. (Images that were the reader's own
+    // all along stay where they have gone on to.)
+    apply();
+    const back = was.own
+      ? takeBack({ ...was.place, view: was.away?.view ?? null })
+      : takeBack(was.place, true);
+    deps.viewerPlace?.forget(COMPARE_PANES, was.place.view);
+    await back;
+    if (!comparing && !returningTo) {
+      deps.compareEnded?.();
+    }
+    return true;
+  };
+  /** Another prior picked on a pane of the comparison is the comparison's, whether the report knows that exam or
+   *  not; on the reader's own panes it is their layout's. */
+  const comparePrior = (study: string): boolean => {
+    if (!compareUp() || comparing?.own) {
+      return false;
+    }
+    if (handle?.compareFinding?.(study) !== true) {
+      showPlaceLine(NOT_IN_REPORT_LINE);
+    }
+    return true;
+  };
+  /** The key, the Images strip's button and another prior ask the report, which knows the finding. */
+  const askCompare = (priorStudyInstanceUid?: string): boolean => {
+    let asked = false;
+    try {
+      asked = handle?.compareFinding?.(priorStudyInstanceUid) === true;
+    } catch (_) {
+      asked = false;
+    }
+    if (!asked) {
+      showPlaceLine(NOTHING_TO_COMPARE_LINE);
+    }
+    return asked;
+  };
+  /** That exam's own report, at the words: beside the images where both fit, else in their place. */
+  const openComparedReport = (): void => {
+    for (const mode of ['both', 'report'] as const) {
+      if (comparing && view && !view.column.shown && setMode(mode, 'system')) {
+        comparing.place.shown = mode;
+      }
+    }
+    try {
+      handle?.openComparedReport?.();
+    } catch (_) {
+      /* the words stay under the images */
+    }
   };
   /** F05: the viewer's own hotkeys, so the report refuses a sign key one of them has. */
   function tellViewerKeys(): void {
@@ -1810,7 +2169,19 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     } catch (_) {
       series = [];
     }
-    held = { study: routeStudy, view, report, mode: requested, reportRatio, series };
+    held = {
+      study: routeStudy,
+      view,
+      report,
+      mode: requested,
+      reportRatio,
+      series,
+      // (one whose exam is on its way over the reader's own images is not up yet: the place is theirs alone)
+      comparing:
+        compareUp() && comparing && (comparing.shown || !comparing.own)
+          ? { ...comparing, place: { ...comparing.place } }
+          : null,
+    };
     placeCounts.holds++;
     showPlaceLine(heldLine(report ? { section: null } : null));
     return true;
@@ -1824,12 +2195,22 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     }
     const at = held;
     if (!at || at.study !== routeStudy) {
+      // Milestone 19: "back" said in a comparison is the way out of it
+      if (compareUp()) {
+        return returnFromCompare();
+      }
       showPlaceLine(NOTHING_HELD_LINE);
       return false;
     }
     placeBusy = true;
     placeCounts.backs++;
-    notify();
+    // Milestone 19: the comparison held, or none (its panes come back with the images)
+    imageAsk++;
+    endReturn();
+    const ended = comparing;
+    endCompare();
+    comparing = at.comparing && { ...at.comparing, shown: null };
+    apply();
     try {
       if (at.mode !== requested) {
         setMode(at.mode, 'system');
@@ -1838,13 +2219,19 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         reportRatio = at.reportRatio;
         apply();
       }
-      let missing: string[] = [];
-      if (at.view && deps.viewerPlace) {
-        try {
-          missing = (await deps.viewerPlace.restore(at.view)).missing;
-        } catch (_) {
-          missing = [];
+      const back = comparing;
+      const { study, view: images, mode } = at;
+      const over = !!ended && !ended.own;
+      const missing = await restoreView({ study, view: images, mode, fallback, shown: mode }, over);
+      if (back && comparing === back) {
+        back.shown = at.comparing?.shown ?? null;
+        apply();
+        if (!back.shown) {
+          void hangPair(back, true); // (held while its exam was on its way)
         }
+      } else if (!comparing && ended) {
+        deps.viewerPlace?.forget(COMPARE_PANES, images);
+        deps.compareEnded?.();
       }
       if (gone || held !== at) {
         return false;
@@ -2169,6 +2556,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     divider.remove();
     goneLine.remove();
     stripEl.remove();
+    compareStrip.el.remove();
     await start();
   };
 
@@ -2177,14 +2565,30 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   // Alt+1/2/3 from inside the report: the island stops its keys before the
   // viewer's hotkeys see them, so the mode keys are relayed from here. Outside
   // the report the viewer's own hotkeys (radcopilot's) run them.
-  const inReport = (target: EventTarget | null): boolean =>
+  /** The report's dialogs and menus. */
+  const inPopup = (target: EventTarget | null): boolean =>
     target instanceof Node &&
-    (column.contains(target) ||
-      !!(target as Element).closest?.('[data-pacs-island-portal-host]') ||
+    (!!(target as Element).closest?.('[data-pacs-island-portal-host]') ||
       !!(target.parentElement?.closest?.('[data-pacs-island-portal-host]')));
+  const inReport = (target: EventTarget | null): boolean =>
+    (target instanceof Node && column.contains(target)) || inPopup(target);
   const onKeyDown = (e: KeyboardEvent) => {
-    // Milestone 25, PR 6 (F05): the keys as the report's command list gives them.
+    // Milestone 25, PR 6 (F05): the keys as the report's command list gives them. Milestone 19: read again at
+    // a key with Alt, since the list has Compare's only once the report knows its switch.
+    if (e.altKey) {
+      readDockKeys();
+    }
     const command = dockCommandOf(e, dockKeys);
+    // Milestone 19 (F108): Compare, on the whole page; again at the same finding, back. In a dialog of the report the
+    // key is the dialog's: the reader may be giving it to another command there.
+    if (command === 'compare' && !inPopup(e.target)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) {
+        askCompare();
+      }
+      return;
+    }
     // F58: Alt+H holds the reader's place and Alt+B goes back to it, on the
     // whole page (a held key once).
     if (command === 'hold' || command === 'back') {
@@ -2300,10 +2704,14 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     divider.hidden = true;
     goneLine.style.display = 'none';
     root.style.removeProperty(IMAGES_WIDTH_VAR);
-    // F55: the strip goes with the report.
+    // F55: the strip goes with the report; milestone 19: and a comparison.
     strip = null;
     stripShown = false;
     stripEl.style.display = 'none';
+    comparing = null;
+    followCompare();
+    compareStrip.render(null);
+    gridWatch?.disconnect();
     root.style.removeProperty(IMAGES_BOTTOM_VAR);
     publishParked('visible');
   };
@@ -2385,6 +2793,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     divider.remove();
     goneLine.remove();
     stripEl.remove();
+    compareStrip.el.remove();
     root.style.removeProperty(IMAGES_BOTTOM_VAR);
     notify();
   };
@@ -2496,6 +2905,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     toggleDictation,
     selectionChanged,
     lineChanged,
+    comparing: () => returningPair || (compareUp() && (!comparing?.own || !comparing.shown)),
+    comparePrior,
     focusReport,
     menuOptions,
     layoutNow,

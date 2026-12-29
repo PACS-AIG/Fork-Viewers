@@ -2,6 +2,7 @@ import syncAllInOneDisplaySets from './buildAllInOneDisplaySet';
 import { rehangCase } from './rehang';
 import { getBrowsingMode } from './browsingMode';
 import { holdOrRun, newImagesSinceHang } from '../arrange/lateArrivals';
+import { isOnlyCompared } from '../priors/roleRegistry';
 
 /**
  * Keep the all-in-one composites in sync with late-streaming series.
@@ -36,7 +37,11 @@ export function initAllInOneAutoRefresh({
     const added = event?.displaySetsAdded;
     // Skip our own composite additions (avoids an extra pass; the builder's
     // source-count guard would no-op them anyway, so there is no rebuild loop).
-    if (added?.length && added.every(ds => ds?.isAllInOne)) {
+    // Milestone 19: and an exam loaded only to be compared, which no layout hangs.
+    if (
+      added?.length &&
+      added.every(ds => ds?.isAllInOne || isOnlyCompared(ds?.StudyInstanceUID))
+    ) {
       return;
     }
     clearTimeout(timer);
