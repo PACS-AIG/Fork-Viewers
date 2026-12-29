@@ -46,6 +46,7 @@ let screen: Array<{
   viewportId: string;
   link: string;
   anyPlane: boolean;
+  plane?: string;
   ids: string[];
   index: number;
 }> = [];
@@ -54,6 +55,7 @@ const show = (panes: Array<[string, string, Cut[], number?, boolean?]>) => {
     viewportId,
     link,
     anyPlane,
+    plane: cuts[0].plane ?? 'ax',
     ids: cuts.flatMap(cut),
     index,
   }));
@@ -89,6 +91,8 @@ beforeEach(() => {
     panes: () => screen,
     pane: id => (screen.some(p => p.viewportId === id) ? pane(id) : null),
     isPrior: study => !['T', 'S1', 'S2'].includes(study),
+    inOnePlane: (...ids) =>
+      new Set(ids.map(id => screen.find(p => p.viewportId === id)?.plane)).size === 1,
     about,
     send: alone,
   });
@@ -137,6 +141,54 @@ describe('as a page opens', () => {
     ]);
     expect(marks()).toEqual([null, null]);
     expect(roll('t', 20, 'p')).toBe(7);
+  });
+});
+
+describe('two axials of a head bent back and bent forward, 48 degrees apart (a CT of dev’s)', () => {
+  const back: Cut = { ...today, tilt: -30 };
+  const forward: Cut = { ...prior, tilt: 18 };
+  const hung = (link: string, x = back, y = forward) =>
+    show([
+      ['t', link, [x], 29],
+      ['p', link, [y], 31],
+    ]);
+  it('what a layout joins rolls together by about, says so, and is the reader’s to end and to make', () => {
+    hung(PAGE);
+    expect(marks()).toEqual(['about-only', 'about-only']);
+    expect([roll('t', 59, 'p'), roll('t', 0, 'p'), roll('p', 63, 't')]).toEqual([63, 0, 59]);
+    expect(askLink('link')).toBe('about');
+    pressLink('p');
+    expect(marks()).toEqual(['apart-about', 'apart-about']);
+    expect(askLink('unlink')).toBe('already');
+    expect(roll('t', 10, 'p')).toBe(63);
+    pressLink('t');
+    expect(marks()).toEqual(['about-only', 'about-only']);
+    expect(pane('p').index).toBe(about(pane('t'), pane('p')));
+  });
+  it('rolled alone, nothing is lined up; lined up on a page less far apart, they go by that here too', () => {
+    hung(PAGE);
+    goesAlone('p', 40);
+    expect(marks()).toEqual(['about-only', 'about-only']);
+    hung(PAGE, { ...back, series: 'T.bone', tilt: -22 });
+    goesAlone('p', 35);
+    expect(marks()).toEqual(['here', 'here']);
+    hung(PAGE);
+    expect(marks()).toEqual(['here', 'here']);
+    expect(roll('t', 29, 'p')).toBe(35);
+    pressLink('t');
+    expect(marks()).toEqual(['apart-about', 'apart-about']);
+    pressLink('t');
+    expect(marks()).toEqual(['here', 'here']);
+  });
+  it('no layout joins them, or they are not of one plane: no link', () => {
+    for (const link of [BY_HAND, COMPARE_LINK]) {
+      hung(link);
+      expect(marks()).toEqual([null, null]);
+      expect(roll('t', 50, 'p')).toBe(31);
+    }
+    hung(PAGE, { ...back, plane: 'cor' });
+    expect(marks()).toEqual([null, null]);
+    expect(roll('t', 50, 'p')).toBe(31);
   });
 });
 
@@ -346,7 +398,7 @@ describe('a scan that begins with a planning picture, across its own plane (two 
     pressLink('t');
     pressLink('t');
     alone('p', 0);
-    expect(marks()).toEqual(['about', 'about']);
+    expect(marks()).toEqual(['about-only', 'about-only']);
     expect(follow(COR, pane('p'), pane('t'), 39)).toBe(39);
     pressLink('p');
     expect(marks()).toEqual(['apart-about', 'apart-about']);
@@ -496,7 +548,7 @@ describe('the all-in-one', () => {
     expect(marks()).toEqual(['here', 'here']);
     alone('t', 60 + 180 + 3);
     goesAlone('t', pane('t').index);
-    expect(marks()).toEqual(['about', 'about']);
+    expect(marks()).toEqual(['about-only', 'about-only']);
     expect(roll('t', 59, 'p')).toBe(18);
     expect(marks()).toEqual(['here', 'here']);
   });
@@ -504,7 +556,7 @@ describe('the all-in-one', () => {
     pressLink('t');
     pressLink('t');
     expect(roll('t', 60 + 180 + 30, 'p')).toBe(about(pane('t'), pane('p')));
-    expect(marks()).toEqual(['about', 'about']);
+    expect(marks()).toEqual(['about-only', 'about-only']);
   });
 });
 
@@ -618,12 +670,12 @@ it('a page’s own link of images that do not say where they lie is ended, and i
     ['t', PAGE, [{ ...today, placeless: true }], 29],
     ['p', PAGE, [{ ...prior, placeless: true }], 30],
   ]);
-  expect(marks()).toEqual(['about', 'about']);
+  expect(marks()).toEqual(['about-only', 'about-only']);
   pressLink('t');
   expect(marks()).toEqual(['apart-about', 'apart-about']);
   expect(roll('t', 40, 'p')).toBe(30);
   pressLink('t');
-  expect(marks()).toEqual(['about', 'about']);
+  expect(marks()).toEqual(['about-only', 'about-only']);
   // the prior goes there as it is linked, not with the next roll
   expect(pane('p').index).toBe(43);
   expect(roll('t', 59, 'p')).toBe(63);

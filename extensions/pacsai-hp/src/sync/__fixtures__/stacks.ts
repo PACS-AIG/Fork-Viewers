@@ -18,6 +18,8 @@ export interface Cut {
   over?: boolean;
   /** Tilted about x, in degrees, as a head often is. */
   tilt?: number;
+  /** Its own rows and columns, of a head that lay turned. */
+  turned?: readonly [readonly [number, number, number], readonly [number, number, number]];
   /** Its images say nothing of where they lie. */
   placeless?: boolean;
   /** Another image of the same levels (a second echo). */
@@ -28,7 +30,10 @@ type Vec = [number, number, number];
 const known = new Map<string, { cut: Cut; index: number }>();
 const SIZE = 101;
 
-const axes = ({ plane = 'ax', tilt = 0, over = false }: Cut): [Vec, Vec] => {
+const axes = ({ plane = 'ax', tilt = 0, over = false, turned }: Cut): [Vec, Vec] => {
+  if (turned) {
+    return [[...turned[0]], [...turned[1]]];
+  }
   const a = (tilt * Math.PI) / 180;
   const row: Vec = plane === 'sag' ? [0, 1, 0] : [1, 0, 0];
   const column: Vec = plane === 'ax' ? [0, Math.cos(a), Math.sin(a)] : [0, 0, -1];

@@ -4,6 +4,7 @@
  */
 import { Enums, eventTarget, getEnabledElement, metaData } from '@cornerstonejs/core';
 import { getShownRole } from '../priors/roleRegistry';
+import { getImagePlane } from '../utils/getImagePlane';
 import { aboutInPlane } from './createAllInOneScrollSynchronizer';
 import { about } from './createScrollSyncSynchronizer';
 import { sawImage, sawMove, sawScroll, sendPane, sentTo } from './followSynchronizer';
@@ -29,8 +30,12 @@ export default function initPaneLinks({
 }: {
   servicesManager: AppTypes.ServicesManager;
 }): void {
-  const { viewportGridService, cornerstoneViewportService, hangingProtocolService } =
-    servicesManager.services;
+  const {
+    viewportGridService,
+    cornerstoneViewportService,
+    hangingProtocolService,
+    displaySetService,
+  } = servicesManager.services;
   if (!viewportGridService || !cornerstoneViewportService) {
     return;
   }
@@ -43,6 +48,27 @@ export default function initPaneLinks({
     const ids = viewport?.type === 'stack' ? (viewport.getImageIds?.() ?? []) : [];
     const index = viewport?.getCurrentImageIdIndex?.() ?? 0;
     return ids.length ? { viewportId, ids, index, sentTo: sentTo(viewportId) } : null;
+  };
+  /** The plane a pane's series is cut in, as the layouts ask it (../protocols/hangingAttributes): a head's by its exam's
+   *  own axials, so once more when another series of that exam has come. */
+  const planes = new WeakMap<object, { of: number; plane: string | undefined }>();
+  const planeShown = (viewportId: string): string | undefined => {
+    const [uid] =
+      viewportGridService.getState()?.viewports?.get(viewportId)?.displaySetInstanceUIDs ?? [];
+    const displaySet = uid ? displaySetService?.getDisplaySetByUID(uid) : undefined;
+    if (!displaySet) {
+      return undefined;
+    }
+    const own = displaySetService
+      .getActiveDisplaySets()
+      .filter(d => d.StudyInstanceUID === displaySet.StudyInstanceUID);
+    const known = planes.get(displaySet);
+    if (known?.of === own.length) {
+      return known.plane;
+    }
+    const plane = getImagePlane(displaySet, own);
+    planes.set(displaySet, { of: own.length, plane });
+    return plane;
   };
   setMetadataReader((module, imageId) => metaData.get(module, imageId));
   setLinkHost({
@@ -76,6 +102,10 @@ export default function initPaneLinks({
     isPrior: study => {
       const role = getShownRole(study, hangingProtocolService?.getState?.()?.activeStudyUID);
       return role !== 'current' && role !== 'sibling';
+    },
+    inOnePlane: (x, y) => {
+      const plane = planeShown(x);
+      return plane !== undefined && plane === planeShown(y);
     },
     about: (from, to, anyPlane) => (anyPlane ? aboutInPlane : about)(from.ids, from.index, to.ids),
     send: sendPane,

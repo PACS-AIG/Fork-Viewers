@@ -513,6 +513,7 @@ describe('how the two roll together (PR 2, F110)', () => {
         return d ? { viewportId: id, ids: idsOf(d), index: index as number } : null;
       },
       isPrior: study => study === P,
+      inOnePlane: () => false,
       about: (_, to) => to.index,
       send: () => undefined,
     });
@@ -554,6 +555,7 @@ describe('how the two roll together (PR 2, F110)', () => {
       panes: () => ['t', 'p'].map(viewportId => ({ viewportId, link: 'page', anyPlane: false })),
       pane: id => panes[id],
       isPrior: study => study === P,
+      inOnePlane: () => false,
       about: () => 0,
       send: () => undefined,
     });

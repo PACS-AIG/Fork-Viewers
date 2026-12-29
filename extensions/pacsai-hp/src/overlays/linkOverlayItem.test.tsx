@@ -23,6 +23,7 @@ beforeEach(() => {
     panes: () => panes.map(({ viewportId }) => ({ viewportId, link: PAGE, anyPlane: false })),
     pane: id => panes.find(p => p.viewportId === id) ?? null,
     isPrior: study => study === 'P',
+    inOnePlane: () => true,
     about: (_, to) => to.index,
     send: () => undefined,
   });
@@ -53,6 +54,22 @@ it('says how the pane is linked, and pressed changes it', async () => {
     await new Promise(done => setTimeout(done, 5));
   });
   expect(mark()?.textContent).toBe('Ends here');
+});
+
+it('says how to line them up only where they can be', () => {
+  const titles = [18, -30].map(tilt => {
+    panes[0] = { ...panes[0], ids: cut({ ...today, tilt }) };
+    panes[1] = { ...panes[1], ids: cut({ ...prior, tilt: 18 }) };
+    const { unmount } = render(<>{linkOverlayItem.contentF({ viewportId: 'p' })}</>);
+    const [text, title] = [mark()?.textContent, mark()?.title];
+    unmount();
+    expect(text).toBe('≈ Linked');
+    return title;
+  });
+  expect(titles[0]).toMatch(/hold Alt and roll one to line it up/);
+  expect(titles[1]).toBe(
+    'The two roll together, at about the same level. Press to roll each alone.'
+  );
 });
 
 it('a double-click is one press: its second lines up nothing', () => {

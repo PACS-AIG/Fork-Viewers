@@ -135,6 +135,7 @@ const hang = (link: string, linked: readonly string[]) => {
       return { viewportId: id, ids, index: current, sentTo: sentTo(id) };
     },
     isPrior: study => study === 'P',
+    inOnePlane: () => false,
     about: (from, to) => about(from.ids, from.index, to.ids),
     send: sendPane,
   };

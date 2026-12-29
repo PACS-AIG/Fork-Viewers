@@ -14,12 +14,10 @@ import { wheelAgain } from '../sync/rollAlone';
 export const LINK_OVERLAY_ITEM_ID = 'pacsai-link-mark';
 
 const IN_ONE_GO = 'Or hold Alt and roll one to line it up in one go.';
+const BY_ABOUT = 'The two roll together, at about the same level. Press to roll each alone.';
 const MARKS: Readonly<Record<LinkMark, { text: string; title: string; tone: Tone }>> = {
-  about: {
-    text: '≈ Linked',
-    title: `The two roll together, at about the same level. Press to roll each alone. ${IN_ONE_GO}`,
-    tone: 'quiet',
-  },
+  about: { text: '≈ Linked', title: `${BY_ABOUT} ${IN_ONE_GO}`, tone: 'quiet' },
+  'about-only': { text: '≈ Linked', title: BY_ABOUT, tone: 'quiet' },
   here: {
     text: 'Linked',
     title: `The two roll together from where you lined them up. Press to roll each alone. ${IN_ONE_GO}`,
