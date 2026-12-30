@@ -50,9 +50,11 @@ beforeEach(() => {
     panes: () => ['T', 'P'].map(viewportId => ({ viewportId, link: 'page', anyPlane: false })),
     pane: id => ({ viewportId: id, ids: cut(scan(id)), index: 0 }),
     isPrior: () => false,
+    isToday: study => study === 'T',
     inOnePlane: () => false,
     about: (_, to) => to.index,
     send: () => undefined,
+    rest: () => undefined,
   });
   forgetLinks();
 });

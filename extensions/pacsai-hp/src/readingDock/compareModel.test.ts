@@ -185,6 +185,8 @@ describe('what is said of the images', () => {
       still: placeLine(shown({ still: true })),
       strayed: placeLine(shown({ exact: true }), true),
       linkable: placeLine(shown({ links: true })),
+      linked: placeLine(shown({ links: true }), false, false),
+      unlinkable: placeLine(shown(), false, false),
       linedUp: placeLine(shown({ links: true, lined: 'at', reach: 'other-range' })),
       linedPast: placeLine(shown({ links: true, lined: 'past' })),
       modality: placeLine(shown({ prior: ct({ modality: 'MR' }) })),
@@ -210,6 +212,8 @@ describe('what is said of the images', () => {
       // PR 2 (F110): where the reader may link the panes, and has
       linkable:
         'Opened at about the same level. Roll the prior to line it up, then press Link here.',
+      linked: 'Opened at about the same level.',
+      unlinkable: 'Opened at about the same level. Roll the prior to line it up.',
       linedUp: 'Opened at the level you lined up.',
       linedPast: 'That scan ends before the level you lined up.',
       modality: 'That exam has no CT series: this is its MR.',

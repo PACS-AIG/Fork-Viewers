@@ -4,6 +4,7 @@
  */
 import {
   askLink,
+  bringBeside,
   BY_HAND,
   COMPARE_LINK,
   endCompared,
@@ -19,6 +20,7 @@ import {
   openCompared,
   panesChanged,
   pressLink,
+  resetLink,
   restoreLinks,
   setLinkHost,
   subscribeLinks,
@@ -49,6 +51,8 @@ let screen: Array<{
   plane?: string;
   ids: string[];
   index: number;
+  /** The image it is on its way to. */
+  sentTo?: number;
 }> = [];
 const show = (panes: Array<[string, string, Cut[], number?, boolean?]>) => {
   screen = panes.map(([viewportId, link, cuts, index = 0, anyPlane = false]) => ({
@@ -61,8 +65,8 @@ const show = (panes: Array<[string, string, Cut[], number?, boolean?]>) => {
   }));
 };
 const pane = (id: string): Pane => {
-  const { viewportId, ids, index } = screen.find(p => p.viewportId === id)!;
-  return { viewportId, ids, index };
+  const { viewportId, ids, index, sentTo } = screen.find(p => p.viewportId === id)!;
+  return { viewportId, ids, index, sentTo };
 };
 const about = (from: Pane, to: Pane) =>
   Math.round((from.index / (from.ids.length - 1)) * (to.ids.length - 1));
@@ -81,22 +85,32 @@ const roll = (id: string, index: number, other: string) => {
   return b.index;
 };
 const alone = (id: string, index: number) => {
-  screen.find(p => p.viewportId === id)!.index = index;
+  Object.assign(screen.find(p => p.viewportId === id)!, { index, sentTo: undefined });
 };
 const marks = () => screen.map(p => linkMarkOf(p.viewportId));
+/** Whatever rolls on by itself, ended. */
+const rest = jest.fn();
+/** The panes that were sent somewhere, as the viewer is asked to. */
+const sent = jest.fn();
 
 beforeEach(() => {
+  rest.mockReset();
   setMetadataReader(images.read);
   setLinkHost({
     panes: () => screen,
     pane: id => (screen.some(p => p.viewportId === id) ? pane(id) : null),
     isPrior: study => !['T', 'S1', 'S2'].includes(study),
+    isToday: study => study === 'T',
     inOnePlane: (...panes) => {
       const [x, y] = panes.map(it => screen.find(p => p.viewportId === it.viewportId)?.plane);
       return x !== undefined && x === y;
     },
     about,
-    send: alone,
+    send: (id, index) => {
+      sent(id);
+      alone(id, index);
+    },
+    rest,
   });
   offerLinks(true);
   forgetLinks();
@@ -339,7 +353,7 @@ describe('lined up', () => {
   it('asked for again, the line-up stands: past the end of one too', () => {
     lineUp();
     roll('p', 60, 't');
-    expect(askLink('link')).toBe('already');
+    expect(askLink('link')).toBe('lined');
     expect(roll('p', 18, 't')).toBe(29);
   });
   it('is made only of two that were apart: “link the images” of two linked by about lines up nothing', () => {
@@ -518,11 +532,321 @@ describe('Alt held', () => {
     expect(marks()).toEqual(['here', 'here']);
     expect(roll('t', 34, 'p')).toBe(21);
   });
+  it('neither pane is sent anywhere: the one is on its way already, by the reader’s hand', () => {
+    sent.mockClear();
+    Object.assign(screen[1], { index: 18, sentTo: 20 });
+    goesAlone('p', 20);
+    expect(marks()).toEqual(['here', 'here']);
+    expect(sent).not.toHaveBeenCalled();
+  });
   it('of two that are apart it links nothing', () => {
     pressLink('t');
     alone('p', 18);
     goesAlone('p', pane('p').index);
     expect(marks()).toEqual(['apart', 'apart']);
+  });
+});
+
+describe('Reset', () => {
+  const COR = '@pacsai/compareCT-scroll-cor-0';
+  const cor = { plane: 'cor' as const, count: 40, step: 5, top: 100 };
+  const [todaysCor, priorsCor] = [
+    { ...today, ...cor, series: 'T.cor' },
+    { ...prior, ...cor, series: 'P.cor', count: 64 },
+  ];
+  /** Rolled away by itself with Alt, and let go there. */
+  const rolledAway = (id: string, index: number) => {
+    alone(id, index);
+    goesAlone(id, index);
+  };
+  const at = (...ids: string[]) => ids.map(id => pane(id).index);
+  const onPage = (link: string, x: Cut, y: Cut, i = 29, j = 31) =>
+    show([
+      ['t', link, [x], i],
+      ['p', link, [y], j],
+    ]);
+  const EVERY = Array.from({ length: 60 }, (_, i) => i);
+
+  it.each(['t', 'p'])('pressed on %s: today stays, and the prior goes as if never lined up', id => {
+    const never = EVERY.map(i => roll('t', i, 'p'));
+    roll('t', 26, 'p');
+    rolledAway('t', 36);
+    expect(roll('t', 41, 'p')).not.toBe(never[41]);
+    expect(marks()).toEqual(['here', 'here']);
+    resetLink(id);
+    expect(marks()).toEqual(['about', 'about']);
+    expect(at('t', 'p')).toEqual([41, never[41]]);
+    expect(EVERY.map(i => roll('t', i, 'p'))).toEqual(never);
+  });
+  it('past the end of a scan as well; and it can be lined up again', () => {
+    rolledAway('p', 18);
+    expect(roll('p', 60, 't')).toBe(59);
+    expect(marks()).toEqual(['ended', 'here']);
+    resetLink('t');
+    expect([marks(), at('t', 'p')]).toEqual([
+      ['about', 'about'],
+      [59, 63],
+    ]);
+    roll('t', 29, 'p');
+    rolledAway('p', 18);
+    expect([marks(), roll('t', 34, 'p')]).toEqual([['here', 'here'], 21]);
+  });
+  it('on every page of that plane; what is lined up in another plane, or with another prior, stays', () => {
+    const other = { ...prior, study: 'Q', series: 'Q.ax', space: 'SQ' };
+    rolledAway('p', 18);
+    onPage(COR, todaysCor, priorsCor);
+    rolledAway('p', 12);
+    onPage(PAGE, today, other);
+    rolledAway('p', 40);
+    onPage('lung', { ...today, series: 'T.lung' }, { ...prior, series: 'P.lung' });
+    expect(marks()).toEqual(['here', 'here']);
+    resetLink('p');
+    expect(marks()).toEqual(['about', 'about']);
+    onPage(PAGE, today, prior);
+    expect(marks()).toEqual(['about', 'about']);
+    onPage(COR, todaysCor, priorsCor);
+    expect([roll('t', 29, 'p'), marks()]).toEqual([12, ['here', 'here']]);
+    onPage(PAGE, today, other);
+    expect([roll('t', 29, 'p'), marks()]).toEqual([40, ['here', 'here']]);
+  });
+  it('of two line-ups that both go by a page between them, both: the press is never for nothing', () => {
+    const lying = (nod: number) =>
+      onPage(PAGE, { ...today, lying: { nod } }, { ...prior, lying: { nod } });
+    for (const nod of [0, 63]) {
+      lying(nod);
+      rolledAway('p', 18);
+    }
+    lying(31);
+    expect(marks()).toEqual(['here', 'here']);
+    resetLink('t');
+    expect(marks()).toEqual(['about', 'about']);
+  });
+  it('axials angled to each disc, lined up at the upper ones and again at the lowest: over the whole scan', () => {
+    const discs = (scan: Cut) =>
+      [-15, -5, 5, 20, 35].flatMap((tilt, i) =>
+        cut({ ...scan, count: 5, step: 4, top: 100 - i * 40, tilt })
+      );
+    screen = [
+      { viewportId: 't', link: PAGE, anyPlane: false, ids: discs(today), index: 2 },
+      { viewportId: 'p', link: PAGE, anyPlane: false, ids: discs(prior), index: 2 },
+    ];
+    rolledAway('p', 4);
+    alone('t', 22);
+    alone('p', 22);
+    // (more than 45 degrees from where the two were lined up)
+    expect(marks()).toEqual(['about', 'about']);
+    rolledAway('p', 20);
+    expect(marks()).toEqual(['here', 'here']);
+    resetLink('t');
+    for (const i of [22, 17, 12, 7, 2]) {
+      expect([roll('t', i, 'p'), marks()]).toEqual([i, ['about', 'about']]);
+    }
+  });
+  it('one that goes by a page from the prior’s side alone, too', () => {
+    // two scans cut in one go, lined up; then today's other one beside the prior's angled to each disc
+    const flat = (tilt: number, series: string): Cut => ({ ...today, tilt, series });
+    onPage(PAGE, flat(0, 'T.ax'), { ...prior, tilt: 35 }, 50);
+    rolledAway('p', 40);
+    onPage(PAGE, flat(-20, 'T.b'), prior, 40);
+    screen[1].ids = [-40, -30, -15, 5, 25].flatMap((tilt, i) =>
+      cut({ ...prior, series: 'P.discs', count: 5, step: 4, top: 100 - i * 40, tilt })
+    );
+    rolledAway('p', 2);
+    expect(marks()).toEqual(['here', 'here']);
+    // the lowest disc of the prior lies as the first line-up did, and today's scan near enough
+    const lowest = () => {
+      const level = roll('p', 22, 't');
+      Object.assign(screen[0], { index: 40 });
+      Object.assign(screen[1], { index: 2 });
+      return level;
+    };
+    const never = Math.round((22 / 24) * 59);
+    expect(lowest()).not.toBe(never);
+    resetLink('t');
+    expect(lowest()).toBe(never);
+  });
+  it('hung by hand, two by two: every pair of the two exams, each to its own partner; not that of two others', () => {
+    const other = { ...prior, study: 'Q', series: 'Q.ax', space: 'SQ', step: 1, count: 200 };
+    const lung = { step: 1.5, count: 120 };
+    show([
+      ['t1', BY_HAND, [today], 29],
+      ['p1', BY_HAND, [prior], 18],
+      ['t2', BY_HAND, [{ ...today, ...lung, series: 'T.lung' }], 100],
+      ['p2', BY_HAND, [{ ...prior, ...lung, series: 'P.lung' }], 5],
+      ['t3', BY_HAND, [today], 20],
+      ['q', BY_HAND, [other], 90],
+    ]);
+    pressLink('q');
+    pressLink('p1');
+    // (between two of today's images)
+    roll('q', 100, 't3');
+    expect(follow(BY_HAND, pane('t3'), pane('q'), 0)).not.toBe(100);
+    sent.mockClear();
+    const todays = at('t1', 't2', 't3');
+    resetLink('p2');
+    expect(marks()).toEqual(['about', 'about', 'about', 'about', 'here', 'here']);
+    expect([sent.mock.calls.flat().sort(), at('t1', 't2', 't3')]).toEqual([['p1', 'p2'], todays]);
+    expect(at('p1', 'p2', 'q')).toEqual([
+      about(pane('t1'), pane('p1')),
+      about(pane('t2'), pane('p2')),
+      100,
+    ]);
+  });
+  it('by hand, today behind the prior: today stays all the same', () => {
+    show([
+      ['p', BY_HAND, [prior], 18],
+      ['t', BY_HAND, [today], 29],
+    ]);
+    pressLink('t');
+    resetLink('p');
+    expect(at('p', 't')).toEqual([about(pane('t'), pane('p')), 29]);
+  });
+  it('between two windows of today’s it goes once, by the one its mark speaks of', () => {
+    show([
+      ['t1', PAGE, [today], 29],
+      ['p', PAGE, [prior], 18],
+      ['t2', PAGE, [today], 29],
+    ]);
+    goesAlone('p', 18);
+    // (the first has just been rolled on; the second goes along once its image is there)
+    alone('t1', 44);
+    sent.mockClear();
+    resetLink('p');
+    expect(sent.mock.calls.flat()).toEqual(['p']);
+    expect(at('t1', 'p', 't2')).toEqual([44, about(pane('t1'), pane('p')), 29]);
+  });
+  it('of two earlier exams beside each other, the second goes to the first', () => {
+    show([
+      ['p', BY_HAND, [prior], 30],
+      ['q', BY_HAND, [{ ...prior, study: 'Q', series: 'Q.ax', space: 'SQ', count: 50 }], 10],
+    ]);
+    pressLink('p');
+    expect(marks()).toEqual(['here', 'here']);
+    resetLink('q');
+    expect([marks(), at('p', 'q')]).toEqual([
+      ['about', 'about'],
+      [30, about(pane('p'), pane('q'))],
+    ]);
+  });
+  it('a planning picture its series begins with is no plane of it: obliques near that one stay lined up', () => {
+    // 40 degrees from the axials today, 50 in the prior: that is less than 45 from its coronal planning picture
+    const oblique = (scan: Cut, nod: number) => ({
+      ...scan,
+      series: `${scan.study}.oblique`,
+      lying: { nod },
+    });
+    const obliques = () => onPage('oblique', oblique(today, 40), oblique(prior, 50));
+    obliques();
+    rolledAway('p', 12);
+    onPage(PAGE, today, prior);
+    screen[1].ids = [...cut({ ...prior, count: 1, plane: 'cor' }), ...cut(prior)];
+    rolledAway('p', 19);
+    resetLink('p');
+    expect(marks()).toEqual(['about', 'about']);
+    obliques();
+    expect([roll('t', 29, 'p'), marks()]).toEqual([12, ['here', 'here']]);
+  });
+  it('on screen it moves the priors of that plane, and nothing else', () => {
+    show([
+      ['t1', 'g1', [today], 29],
+      ['p1', 'g1', [prior], 30],
+      ['t2', 'g2', [{ ...today, series: 'T.lung' }], 10],
+      ['p2', 'g2', [{ ...prior, series: 'P.lung' }], 11],
+      ['t3', 'g3', [todaysCor], 20],
+      ['p3', 'g3', [{ ...priorsCor, step: 1, count: 200 }], 100],
+    ]);
+    rolledAway('p3', 90);
+    // (the reader has left it between two of today's images: from there it is not quite where it stands)
+    roll('p3', 102, 't3');
+    expect(follow('g3', pane('t3'), pane('p3'), 0)).not.toBe(102);
+    rolledAway('p1', 18);
+    const before = at('t1', 't2', 't3', 'p3');
+    sent.mockClear();
+    resetLink('t2');
+    expect(sent.mock.calls.flat().sort()).toEqual(['p1', 'p2']);
+    expect(marks()).toEqual(['about', 'about', 'about', 'about', 'here', 'here']);
+    expect(at('t1', 't2', 't3', 'p3')).toEqual(before);
+    expect(at('p1', 'p2')).toEqual(['t1', 't2'].map((t, i) => about(pane(t), pane(`p${i + 1}`))));
+  });
+  it('the all-in-one: the plane it is in, not the others', () => {
+    show([
+      ['t', ALL, [today, todaysCor], 29, true],
+      ['p', ALL, [prior, priorsCor], 18, true],
+    ]);
+    rolledAway('p', 18);
+    alone('t', 60 + 20);
+    rolledAway('p', 64 + 12);
+    expect(marks()).toEqual(['here', 'here']);
+    resetLink('t');
+    expect(marks()).not.toContain('here');
+    expect(roll('t', 34, 'p')).toBe(21);
+    expect(marks()).toEqual(['here', 'here']);
+  });
+  it('in a comparison and by hand too, linked at about the same level; the page’s own stays lined up', () => {
+    rolledAway('p', 18);
+    const page = screen;
+    for (const link of [COMPARE_LINK, BY_HAND]) {
+      onPage(link, today, prior, 29, 25);
+      expect(marks()).toEqual(['apart', 'apart']);
+      askLink('link');
+      resetLink('t');
+      expect([marks(), at('t', 'p')]).toEqual([
+        ['about', 'about'],
+        [29, 31],
+      ]);
+      expect(roll('t', 59, 'p')).toBe(63);
+    }
+    endCompared();
+    screen = page;
+    expect(marks()).toEqual(['here', 'here']);
+  });
+  it('a pane still on its way goes by where it is going, and is called back from elsewhere', () => {
+    rolledAway('t', 36);
+    // today's image 45 and the prior's 50 are asked for; until they come both show others
+    Object.assign(screen[0], { index: 40, sentTo: 45 });
+    Object.assign(screen[1], { index: 48, sentTo: 50 });
+    resetLink('t');
+    expect(screen[0]).toMatchObject({ index: 40, sentTo: 45 });
+    // (48 is where today's 45 is by about: it shows that already, and must not go on)
+    expect(screen[1]).toMatchObject({ index: 48, sentTo: undefined });
+  });
+  it('ends a flick that rolls on: it would take the two along from where they have just been put', () => {
+    rolledAway('p', 18);
+    rest.mockImplementation(() => expect(marks()).toEqual(['here', 'here']));
+    resetLink('p');
+    expect(rest).toHaveBeenCalledTimes(1);
+  });
+  it('with nothing lined up it does nothing, and tells nobody', () => {
+    const told = jest.fn();
+    const stop = subscribeLinks(told);
+    resetLink('t');
+    alone('p', 7);
+    resetLink('p');
+    expect([told.mock.calls.length, marks(), at('t', 'p')]).toEqual([
+      0,
+      ['about', 'about'],
+      [29, 7],
+    ]);
+    expect(rest).not.toHaveBeenCalled();
+    pressLink('t');
+    pressLink('t');
+    pressLink('t');
+    told.mockClear();
+    resetLink('t');
+    expect([told.mock.calls.length, marks()]).toEqual([0, ['apart', 'apart']]);
+    offerLinks(false);
+    resetLink('t');
+    expect(marks()).toEqual([null, null]);
+    stop();
+  });
+  it('asked to be linked, the two say how they are; a held place has the line-up again', () => {
+    rolledAway('p', 18);
+    const held = holdLinks();
+    expect(askLink('link')).toBe('lined');
+    resetLink('t');
+    expect(askLink('link')).toBe('already');
+    restoreLinks(held);
+    expect([marks(), roll('t', 34, 'p')]).toEqual([['here', 'here'], 21]);
   });
 });
 
@@ -545,6 +869,20 @@ describe('three in one link: today’s two windows with a prior between them', (
       ['here', 'here', 'here'],
     ]);
   });
+  it('its image still on its way, the other goes to that one, not to the one still shown', () => {
+    Object.assign(screen[0], { index: 33, sentTo: 35 });
+    goesAlone('t1', 35);
+    expect(at()).toEqual([33, 18, 35]);
+  });
+  it('Reset: the prior goes to where both of today’s are', () => {
+    alone('t1', 40);
+    goesAlone('t1', 40);
+    resetLink('t2');
+    expect([at(), marks()]).toEqual([
+      [40, 43, 40],
+      ['about', 'about', 'about'],
+    ]);
+  });
   it('the prior by itself: today’s two stay; and linked from where one stands, the other goes there', () => {
     alone('p', 22);
     goesAlone('p', 22);
@@ -556,6 +894,320 @@ describe('three in one link: today’s two windows with a prior between them', (
       [40, 22, 40],
       ['here', 'here', 'here'],
     ]);
+  });
+});
+
+describe('more than two exams in one link: each goes by today’s, never by another prior', () => {
+  const [q, r] = [
+    { ...prior, study: 'Q', series: 'Q.ax', space: 'SQ', count: 50, step: 4 },
+    { ...prior, study: 'R', series: 'R.ax', space: 'SR', count: 300, step: 2 },
+  ];
+  const scans: Record<string, Cut> = { t: today, p: prior, q, r };
+  const hang = (...order: string[]) => show(order.map(id => [id, PAGE, [scans[id]]]));
+  const at = (...ids: string[]) => ids.map(id => pane(id).index);
+  const byAbout = (of: string, ...ids: string[]) => ids.map(id => about(pane(of), pane(id)));
+  /** One rolled, and every other pane goes along. */
+  const rollAll = (id: string, index: number) => {
+    alone(id, index);
+    for (const it of screen.filter(p => p.viewportId !== id)) {
+      const [me, other] = [pane(id), pane(it.viewportId)];
+      it.index = follow(PAGE, me, other, about(me, other)) ?? it.index;
+    }
+  };
+  const withAlt = (id: string, by: number) => {
+    alone(id, pane(id).index + by);
+    goesAlone(id, pane(id).index);
+  };
+  const markOf = (...ids: string[]) => ids.map(linkMarkOf);
+
+  it.each([
+    ['t', 'p', 'r'],
+    ['p', 't', 'r'],
+    ['r', 'p', 't'],
+  ])(
+    '%s, %s, %s: a prior rolled takes today along, and the other prior goes to where today is',
+    (...order) => {
+      hang(...order);
+      rollAll('t', 20);
+      withAlt('p', 6);
+      expect(markOf('p', 'r')).toEqual(['here', 'about']);
+      rollAll('p', pane('p').index + 14);
+      // (not by the two priors' own place: that is another)
+      expect(at('r')).toEqual(byAbout('t', 'r'));
+      expect(at('r')).not.toEqual(byAbout('p', 'r'));
+      // both lined up: rolled by any of the three, each is where its mark says
+      withAlt('r', -40);
+      const [offP, offR] = [
+        height(prior, pane('p').index) - height(today, pane('t').index),
+        height(r, pane('r').index) - height(today, pane('t').index),
+      ];
+      for (const [id, to] of [
+        ['r', 120],
+        ['p', 22],
+        ['t', 25],
+      ] as const) {
+        rollAll(id, to);
+        expect(markOf('p', 'r')).toEqual(['here', 'here']);
+        const level = height(today, pane('t').index);
+        expect(Math.abs(height(prior, pane('p').index) - level - offP)).toBeLessThanOrEqual(4);
+        expect(Math.abs(height(r, pane('r').index) - level - offR)).toBeLessThanOrEqual(4);
+      }
+    }
+  );
+  it('Reset on a prior is of that one alone: the other is not moved, lined up or not', () => {
+    hang('t', 'p', 'r');
+    rollAll('t', 25);
+    withAlt('p', 6);
+    // (between two of today's)
+    rollAll('r', 164);
+    const [t, , there] = at('t', 'p', 'r');
+    sent.mockClear();
+    resetLink('p');
+    expect([markOf('t', 'p', 'r'), sent.mock.calls.flat()]).toEqual([
+      ['about', 'about', 'about'],
+      ['p'],
+    ]);
+    expect(at('t', 'p', 'r')).toEqual([t, ...byAbout('t', 'p'), there]);
+    expect(askLink('link')).toBe('already');
+    withAlt('p', 6);
+    withAlt('r', 30);
+    resetLink('p');
+    expect(markOf('p', 'r')).toEqual(['about', 'here']);
+    expect(askLink('link')).toBe('lined');
+    resetLink('r');
+    expect(at('p', 'r')).toEqual(byAbout('t', 'p', 'r'));
+  });
+  it('today by itself with Alt is lined up with both; Reset on today is of both', () => {
+    hang('p', 't', 'r');
+    rollAll('t', 30);
+    withAlt('t', 10);
+    expect(markOf('t', 'p', 'r')).toEqual(['here', 'here', 'here']);
+    resetLink('t');
+    expect(markOf('t', 'p', 'r')).toEqual(['about', 'about', 'about']);
+    expect(at('t', 'p', 'r')).toEqual([40, ...byAbout('t', 'p', 'r')]);
+  });
+  it('one that is apart goes with nobody, and nobody with it; its line-up is kept', () => {
+    hang('t', 'p', 'r');
+    rollAll('t', 30);
+    withAlt('p', 8);
+    pressLink('p');
+    expect(markOf('p', 'r')).toEqual(['apart', 'about']);
+    const [was] = at('p');
+    rollAll('r', 200);
+    expect(at('p')).toEqual([was]);
+    const others = at('t', 'r');
+    rollAll('p', 3);
+    expect(at('t', 'r')).toEqual(others);
+    withAlt('r', 20);
+    resetLink('r');
+    expect(markOf('p', 'r')).toEqual(['apart', 'about']);
+    // (a comparison of the two would open there)
+    const kept = () => linedLevel(pane('t').ids, 30, pane('p').ids)?.index;
+    expect(kept()).toBe(was);
+    // nor is it given up where today is reset
+    hang('t', 'r', 'p');
+    withAlt('t', 5);
+    resetLink('t');
+    expect([markOf('t', 'r', 'p'), kept()]).toEqual([['about', 'about', 'apart'], was]);
+  });
+  it('lined up both, they go on together past the end of today’s scan, to the millimetre, and back', () => {
+    const short: Cut = { ...today, count: 20 };
+    show([
+      ['t', PAGE, [short], 10],
+      ['p', PAGE, [prior], 12],
+      ['r', PAGE, [r], 40],
+    ]);
+    goesAlone('p', 12);
+    goesAlone('r', 40);
+    const apart = height(prior, 12) - height(r, 40);
+    const off = () => Math.abs(height(prior, at('p')[0]) - height(r, at('r')[0]) - apart);
+    for (const [id, to] of [
+      ['p', 40],
+      ['r', 160],
+      ['r', 25],
+      ['p', 55],
+    ] as const) {
+      rollAll(id, to);
+      expect(off()).toBeLessThanOrEqual(2.5);
+    }
+    // (today's has ended there, and says so)
+    expect([at('t'), markOf('t')]).toEqual([[19], ['ended']]);
+    // from no image of today's in a gap of its scan, either
+    screen[0].ids = cut(short).filter((_, i) => i < 5 || i > 14);
+    for (const to of [10, 12, 14]) {
+      rollAll('p', to);
+      expect(off()).toBeLessThanOrEqual(1);
+    }
+  });
+  it('by about both, they go as far through each other’s scan, though today’s has four pictures', () => {
+    show([
+      ['t', PAGE, [{ ...today, step: 45, count: 4 }]],
+      ['p', PAGE, [prior]],
+      ['r', PAGE, [r]],
+    ]);
+    for (const index of [5, 17, 31, 62]) {
+      rollAll('p', index);
+      expect(at('r')).toEqual(byAbout('p', 'r'));
+    }
+    expect(at('t')).toEqual([3]);
+  });
+  it('one exam leads: another of today’s session goes by today’s, and a prior is at today’s level after Reset', () => {
+    const session = { ...today, study: 'S1', series: 'S1.ax', space: 'SS', count: 80 };
+    show([
+      ['t', PAGE, [today], 29],
+      ['s', PAGE, [session], 60],
+      ['p', PAGE, [prior], 31],
+    ]);
+    withAlt('p', -6);
+    expect(markOf('t', 's', 'p')).toEqual(['about', 'about', 'here']);
+    sent.mockClear();
+    resetLink('p');
+    expect(at('t', 's', 'p')).toEqual([29, 60, ...byAbout('t', 'p')]);
+    pressLink('p');
+    rollAll('p', 3);
+    expect(at('t', 's')).toEqual([29, 60]);
+  });
+  it('today’s own exam leads, though another of its session stands before it', () => {
+    show([
+      ['s', PAGE, [{ ...today, study: 'S1', series: 'S1.ax', space: 'SS', count: 80 }], 60],
+      ['t', PAGE, [today], 29],
+      ['p', PAGE, [prior], 25],
+    ]);
+    goesAlone('p', 25);
+    // (so it is lined up with today on a page of the two as well)
+    show([
+      ['t', PAGE, [today], 29],
+      ['p', PAGE, [prior], 25],
+    ]);
+    expect(marks()).toEqual(['here', 'here']);
+  });
+  it('axials angled to each disc, both priors lined up at the upper ones and at the lowest: each by the line-up there', () => {
+    const discs = (scan: Cut) =>
+      [-15, -5, 5, 20, 35].flatMap((tilt, i) =>
+        cut({ ...scan, count: 5, step: 4, top: 100 - i * 40, tilt })
+      );
+    screen = [today, prior, q].map((scan, i) => ({
+      viewportId: ['t', 'p', 'q'][i],
+      link: PAGE,
+      anyPlane: false,
+      plane: 'ax',
+      ids: discs(scan),
+      index: 2,
+    }));
+    const lineUp = (at: number, p: number, o: number) => {
+      for (const [id, index] of [
+        ['t', at],
+        ['p', p],
+        ['q', o],
+      ] as const) {
+        alone(id, index);
+      }
+      goesAlone('p', p);
+      goesAlone('q', o);
+    };
+    // at the upper discs the two priors are one image apart, at the lowest three the other way
+    lineUp(2, 2, 3);
+    lineUp(22, 23, 20);
+    for (const index of [0, 1, 2, 3]) {
+      rollAll('p', index);
+      expect([index, ...at('q')]).toEqual([index, index + 1]);
+    }
+  });
+  it('one that goes by another prior, for today lies across it, goes to where that one is sent', () => {
+    show([
+      ['t', PAGE, [today], 40],
+      ['p', PAGE, [{ ...prior, lying: { nod: 40 } }], 20],
+      ['q', PAGE, [{ ...q, lying: { nod: 80 }, plane: 'ax' }], 10],
+    ]);
+    Object.assign(screen[2], { plane: 'cor' });
+    goesAlone('p', 20);
+    goesAlone('q', 10);
+    expect(markOf('t', 'p', 'q')).toEqual(['here', 'here', 'here']);
+    resetLink('p');
+    expect(at('t')).toEqual([40]);
+    expect(at('p')).toEqual(byAbout('t', 'p'));
+    expect(at('q')).toEqual(byAbout('p', 'q'));
+  });
+  it('one prior in two windows shows the same image in both', () => {
+    show([
+      ['t', PAGE, [{ ...today, step: 9, count: 20 }]],
+      ['r', PAGE, [r]],
+      ['r2', PAGE, [r]],
+    ]);
+    for (const index of [7, 101, 222]) {
+      rollAll('r', index);
+      expect(at('r2')).toEqual([index]);
+    }
+    withAlt('r', 9);
+    expect(at('r2')).toEqual([231]);
+    // let go of today as well
+    pressLink('r');
+    const [was] = at('t');
+    rollAll('r', 50);
+    expect(at('t', 'r2')).toEqual([was, 50]);
+  });
+  it('by hand they go two by two all the same: two priors beside each other, and today beside a third', () => {
+    show([
+      ['p', BY_HAND, [prior], 18],
+      ['q', BY_HAND, [q], 9],
+      ['t', BY_HAND, [today], 30],
+      ['r', BY_HAND, [r], 50],
+    ]);
+    pressLink('p');
+    expect(markOf('p', 'q', 't', 'r')).toEqual(['here', 'here', 'apart', 'apart']);
+    roll('p', 26, 'q');
+    expect(
+      Math.abs(height(prior, 18) - height(prior, 26) - (height(q, 9) - height(q, at('q')[0])))
+    ).toBeLessThanOrEqual(2);
+    expect(at('t', 'r')).toEqual([30, 50]);
+    resetLink('q');
+    expect(markOf('p', 'q', 't', 'r')).toEqual(['about', 'about', 'apart', 'apart']);
+    expect(at('p', 'q', 't', 'r')).toEqual([26, ...byAbout('p', 'q'), 30, 50]);
+  });
+  it('earlier exams alone go by the first on the page', () => {
+    hang('p', 'q', 'r');
+    rollAll('p', 20);
+    const never = at('p', 'q', 'r');
+    withAlt('q', 8);
+    expect(markOf('p', 'q', 'r')).toEqual(['here', 'here', 'about']);
+    rollAll('q', pane('q').index + 5);
+    expect(at('r')).toEqual(byAbout('p', 'r'));
+    rollAll('p', 20);
+    resetLink('q');
+    expect([markOf('p', 'q', 'r'), at('p', 'q', 'r')]).toEqual([
+      ['about', 'about', 'about'],
+      never,
+    ]);
+    // (and the first in two windows stays in both)
+    show([
+      ['p', PAGE, [prior], 20],
+      ['q', PAGE, [q], 30],
+      ['p2', PAGE, [prior], 20],
+    ]);
+    goesAlone('q', 30);
+    resetLink('p2');
+    expect(at('p', 'q', 'p2')).toEqual([20, ...byAbout('p', 'q'), 20]);
+  });
+  it('where today lies across them, two priors go by each other, and say so', () => {
+    hang('t', 'p', 'q');
+    Object.assign(screen[0], { ids: cut({ ...today, plane: 'cor' }), plane: 'cor' });
+    expect(markOf('t', 'p', 'q')).toEqual([null, 'about', 'about']);
+    rollAll('p', 40);
+    expect(at('t', 'q')).toEqual([0, ...byAbout('p', 'q')]);
+    withAlt('q', 5);
+    expect(markOf('p', 'q')).toEqual(['here', 'here']);
+    resetLink('p');
+    expect(at('p', 'q')).toEqual([40, ...byAbout('p', 'q')]);
+  });
+  it('one made large and small again: the others are where it has led today', () => {
+    hang('t', 'p', 'r');
+    rollAll('t', 30);
+    withAlt('p', 8);
+    alone('p', 50);
+    bringBeside(PAGE, 'p', 'r', false, true);
+    bringBeside(PAGE, 'p', 't', false, true);
+    expect(at('r')).toEqual(byAbout('t', 'r'));
+    expect(at('t')).not.toEqual([30]);
   });
 });
 
@@ -734,6 +1386,20 @@ describe('two exams put beside each other by hand', () => {
     expect(marks()).toEqual(['here', 'here', 'here', 'here']);
     // (34 lined up with 21 again, by the first pair; the prior's lung is where that puts it)
     expect(pane('p2').index).toBe(102);
+  });
+  it('two priors in four panes, as in a mirror: the later of a pair goes to the one before it', () => {
+    const other = { ...prior, study: 'Q', series: 'Q.ax', space: 'SQ' };
+    const lung = { step: 2.5, count: 128 };
+    show([
+      ['p1', BY_HAND, [prior], 20],
+      ['q1', BY_HAND, [other], 24],
+      ['q2', BY_HAND, [{ ...other, ...lung, series: 'Q.lung' }], 90],
+      ['p2', BY_HAND, [{ ...prior, ...lung, series: 'P.lung' }], 5],
+    ]);
+    sent.mockClear();
+    pressLink('p1');
+    expect(sent.mock.calls.flat()).toEqual(['p2']);
+    expect(marks()).toEqual(['here', 'here', 'here', 'here']);
   });
   it('one by itself with Alt takes the other two along, never the one that is rolled', () => {
     show([

@@ -12,11 +12,12 @@
  * to 76 degrees turned from one exam to the next, where a shift from one patient space to the other was off by up to 2 cm
  * at the scan's ends). All the series of an exam lie in one space (49 of dev's 49 exams), so the two go by it on every page
  * that shows them in that plane. It is the reader's own: nothing is matched or registered, and nothing is measured from
- * it. Of the case only, never saved.
+ * it. Of the case only, never saved. Reset gives it up, and in that plane the two are `about`.
  *
  * What a layout links opens `about`. A comparison's panes (readingDock/comparePair.ts), and two exams beside each other
  * that no layout links (hung by hand, or by a page that leaves them apart), have links of their own, which open `apart`;
- * a comparison's is gone with it.
+ * a comparison's is gone with it. Of three exams or more in one layout's link (a prior dropped beside another) each goes by
+ * today's, never by one another, so that each has one link and its mark says it.
  *
  * Off (`LINKED_SCROLL` in the app, told by the reading dock) every link is `about`, and nothing is said.
  */
@@ -56,6 +57,8 @@ export interface LinkHost {
   pane: (viewportId: string) => Pane | null;
   /** An earlier exam: it goes to today's level, never today's to its. */
   isPrior: (study: string) => boolean;
+  /** Today's own exam, not another of its session. */
+  isToday: (study: string) => boolean;
   /** Whether two panes show one plane by the name their layout and their own label give it: the patient's, not the
    *  scanner's. (In the all-in-one the scanner's, as its own link has it.) */
   inOnePlane: (x: Pane, y: Pane) => boolean;
@@ -63,11 +66,15 @@ export interface LinkHost {
   about: (from: Pane, to: Pane, anyPlane: boolean) => number;
   /** Moves a pane to an image, as going along with another does; `opens`: one that has just come up. */
   send: (viewportId: string, index: number, opens?: boolean) => void;
+  /** No pane rolls on by itself any more, after a flick of the wheel. */
+  rest: () => void;
 }
 
 /** What a pane's mark says. `ended`: the other goes on past this scan's end. `about-only` and `apart-about`: there is
  *  nothing in the images to line up by, or they lie too far turned for it, so linking them is `about` again. */
 export type LinkMark = 'about' | 'about-only' | 'here' | 'ended' | 'apart' | 'apart-about';
+/** The reader has lined the two up: Reset stands beside it (../overlays/linkOverlayItem). */
+export const saysLinedUp = (mark: LinkMark | null): boolean => mark === 'here' || mark === 'ended';
 export type LinkAsk = 'link' | 'unlink' | 'toggle';
 
 /** One exam's half of a line-up: the series it was made on, its plane and its space, and the place: the middle of the
@@ -112,6 +119,8 @@ export function subscribeLinks(listener: () => void): () => void {
 export function setLinkHost(next: LinkHost | null): void {
   host = next;
 }
+/** No pane rolls on by itself any further. */
+export const stopRolling = (): void => host?.rest();
 let looking = false;
 /** Two exams beside each other are earlier and later, or both earlier; not two of today's session (the whole spine). */
 const isOfTwoTimes = (x: string, y: string): boolean =>
@@ -242,6 +251,47 @@ function placeIn(theirs: Side, mine: Side, image: Placed, scan: Span, other: Spa
   const onward = facing(other.normal, facing(theirs.normal, mine.normal));
   return plus(theirs.centre, onward, dot(step, facing(scan.normal, mine.normal)));
 }
+/** A line-up from an image of the one exam to a stack of the other: its two halves, and an image of the series it goes to
+ *  there. Null: it does not go by these two. */
+function sidesOf(
+  { a, b }: LineUp,
+  image: ImagePlace | undefined,
+  stack: readonly ImagePlace[],
+  near: number
+): { mine: Side; theirs: Side; at: number } | null {
+  const [mine, theirs] = image?.study === a.study ? [a, b] : [b, a];
+  if (!isOf(mine, image)) {
+    return null;
+  }
+  // Two series lined up stay opposite each other (the all-in-one holds more); else the one the link goes to.
+  const like =
+    mine.series === image.series
+      ? stack.findIndex(p => p.series === theirs.series && isOf(theirs, p))
+      : -1;
+  if (like >= 0) {
+    return { mine, theirs, at: like };
+  }
+  return isOf(theirs, spanAt(stack, near).middle) ? { mine, theirs, at: near } : null;
+}
+/** The place in the other exam of an image of a scan, as the two exams were lined up in its plane, and an image of the
+ *  series it is in there. Null: they were not. */
+function reach(
+  lineUps: readonly LineUp[],
+  image: ImagePlace | undefined,
+  scan: Span,
+  stack: readonly ImagePlace[],
+  near: number
+): { point: Vec3; at: number } | null {
+  for (const lineUp of lineUps) {
+    const sides = sidesOf(lineUp, image, stack, near);
+    if (sides && isPlaced(image)) {
+      const { mine, theirs, at } = sides;
+      const point = placeIn(theirs, mine, image, scan, spanAt(stack, at));
+      return point && { point, at };
+    }
+  }
+  return null;
+}
 /** Where a stack shows the place another shows at `from`, as the two exams were lined up in its plane. Null: they were
  *  not. */
 function lined(
@@ -251,29 +301,8 @@ function lined(
   stack: readonly ImagePlace[],
   near: number
 ): Found | null {
-  const image = own[from];
-  for (const { a, b } of lineUps) {
-    for (const [mine, theirs] of [
-      [a, b],
-      [b, a],
-    ] as const) {
-      if (!isOf(mine, image)) {
-        continue;
-      }
-      // Two series lined up stay opposite each other (the all-in-one holds more); else the one the link goes to.
-      const like =
-        mine.series === image.series
-          ? stack.findIndex(p => p.series === theirs.series && isOf(theirs, p))
-          : -1;
-      if (like >= 0 || isOf(theirs, spanAt(stack, near).middle)) {
-        const nth = atLevelOf(own, from).indexOf(from);
-        const at = like < 0 ? near : like;
-        const point = placeIn(theirs, mine, image, spanAt(own, from), spanAt(stack, at));
-        return point && nearestIn(stack, at, point, near, nth);
-      }
-    }
-  }
-  return null;
+  const place = reach(lineUps, own[from], spanAt(own, from), stack, near);
+  return place && nearestIn(stack, place.at, place.point, near, atLevelOf(own, from).indexOf(from));
 }
 
 const imageOf = (pane: Pane): ImagePlace | undefined => placesOf(pane.ids)[pane.index];
@@ -317,12 +346,76 @@ export const couldLineUp = (
 const isLevel = (pane: Pane): boolean => !seriesIn(pane).strays.has(pane.index);
 /** The link of two panes that show two exams; null: one exam's own panes, whose images are the same. */
 function linkBetween(name: string, from: Pane, to: Pane): { key: string; link: Link } | null {
-  const [x, y] = [imageOf(from)?.study, imageOf(to)?.study];
+  const [x, y] = [studyOf(from), studyOf(to)];
   if (!offered || !x || !y || x === y) {
     return null;
   }
   const key = keyOf(name, x, y);
   return { key, link: linkOf(key) };
+}
+
+const studyOf = (pane: Pane): string | null => imageOf(pane)?.study ?? null;
+/** The panes of a link that can go along, in the order they stand. */
+const panesOf = (name: string): Pane[] =>
+  panesUp().flatMap(({ link, pane }) =>
+    link === name && pane.ids.length > 1 && studyOf(pane) ? [pane] : []
+  );
+/** The panes of a layout's link by which its others go, all of one exam: today's; or of earlier ones alone the first's on
+ *  the page. */
+function leadsOf(name: string): Pane[] {
+  const panes = OPEN_APART.includes(name) ? [] : panesOf(name);
+  const isToday = (pane: Pane) => host?.isToday(studyOf(pane) ?? '') === true;
+  const first = panes.find(isToday) ?? panes.find(pane => !showsPrior(pane)) ?? panes[0];
+  return panes.filter(pane => studyOf(pane) === studyOf(first));
+}
+/** The pane by which two others of a layout's link both go. Null: they go by each other, for one of them leads, or no lead
+ *  can take both along (it lies across them). */
+function leadBetween(name: string, x: Pane, y: Pane, anyPlane: boolean): Pane | null {
+  if (!offered || studyOf(x) === studyOf(y)) {
+    return null;
+  }
+  const leads = leadsOf(name);
+  if (leads.some(lead => [x, y].some(pane => studyOf(pane) === studyOf(lead)))) {
+    return null;
+  }
+  const takesBoth = (lead: Pane) => anyPlane || [x, y].every(pane => goesBetween(name, lead, pane));
+  return leads.find(takesBoth) ?? null;
+}
+/** The exam by which two panes of a link go. Empty: they go by each other. */
+export function goBy(name: string, x: Pane, y: Pane, anyPlane: boolean): string {
+  const lead = leadBetween(name, x, y, anyPlane);
+  return (lead && studyOf(lead)) ?? '';
+}
+/** Where one pane goes by today's as another is rolled: to where today's goes then. As exactly as today's is known to both,
+ *  though its scan be short, or end before: by about, as far through its own scan as the other; lined up, to the
+ *  millimetre. Null: it stays, for one of the two is let go. */
+function placeByLead(
+  name: string,
+  from: Pane,
+  lead: Pane,
+  to: Pane,
+  near: number,
+  anyPlane: boolean
+): Found | null {
+  const go = (x: Pane, y: Pane): Found | null =>
+    host && placeBeside(name, x, y, host.about(x, y, anyPlane), anyPlane);
+  const there = go(from, lead);
+  const place = there && go({ ...lead, index: there.index }, to);
+  if (!place || there.about !== place.about) {
+    return place;
+  }
+  if (there.about) {
+    return { index: near, ended: false, about: true };
+  }
+  const [own, between, stack] = [from, lead, to].map(({ ids }) => placesOf(ids));
+  const lineUps = (x: Pane, y: Pane) => linkBetween(name, x, y)?.link.lineUps ?? [];
+  const scan = spanAt(own, from.index);
+  const half = reach(lineUps(from, lead), own[from.index], scan, between, there.index);
+  const leads = half && spanAt(between, half.at);
+  const image = half && { ...between[there.index], centre: half.point };
+  const whole = image && leads && reach(lineUps(lead, to), image, leads, stack, place.index);
+  const nth = atLevelOf(own, from.index).indexOf(from.index);
+  return (whole && nearestIn(stack, whole.at, whole.point, place.index, nth)) ?? place;
 }
 
 /** Where the other pane of a link goes as one is rolled, or null: it stays. `near` is where it would go by its place in
@@ -334,6 +427,10 @@ function placeBeside(
   near: number,
   anyPlane: boolean
 ): Found | null {
+  const lead = leadBetween(name, from, to, anyPlane);
+  if (lead) {
+    return placeByLead(name, from, lead, to, near, anyPlane);
+  }
   const byAbout = { index: near, ended: false, about: true };
   const between = linkBetween(name, from, to);
   if (!between) {
@@ -363,7 +460,7 @@ function linedPlace({ lineUps }: Link, me: Pane, it: Pane): Found | null {
 }
 /** Of two panes, whether this one shows the earlier exam. */
 export const showsPrior = (pane: Pane): boolean => {
-  const study = imageOf(pane)?.study;
+  const study = studyOf(pane);
   return !!study && host?.isPrior(study) === true;
 };
 
@@ -443,8 +540,9 @@ const panesUp = (): Array<PaneOnScreen & { pane: Pane }> =>
   });
 /**
  * The two exams linked on screen, as pairs of panes: a single picture has nothing to roll through, and is in none. What a
- * layout links are all that name one link. Panes with the reader's own link go two by two, in the order they stand (soft
- * tissue over lung is two pairs), an earlier exam with another whose images say where they lie.
+ * layout links are all that name one link, each with those it goes by (leadsOf). Panes with the reader's own link go two by
+ * two, in the order they stand (soft tissue over lung is two pairs), an earlier exam with another whose images say where
+ * they lie.
  */
 function pairs(): Pair[] {
   if (!offered) {
@@ -460,8 +558,11 @@ function pairs(): Pair[] {
       if (!between || !(anyPlane || goesBetween(name, from, to))) {
         return [];
       }
+      if (leadBetween(name, from, to, anyPlane)) {
+        return [];
+      }
       if (name === BY_HAND) {
-        const [x, y] = [from, to].map(pane => imageOf(pane)?.study ?? '');
+        const [x, y] = [from, to].map(pane => studyOf(pane) ?? '');
         if (!isOfTwoTimes(x, y) || taken.has(p.viewportId) || taken.has(q.viewportId)) {
           return [];
         }
@@ -511,19 +612,29 @@ function make(pair: Pair): void {
   }
   bringAlong(pair.key, asTheyStand ? [pair.from.viewportId, pair.to.viewportId] : []);
 }
+/** Of a pair, the pane that goes to where the other is: a prior's, to today's level; of two priors, not that of the exam
+ *  the others go by. */
+function goesOf({ name, from, to }: Pair): Pane {
+  const leads = leadsOf(name).map(studyOf);
+  const stays = (pane: Pane) => !showsPrior(pane) || leads.includes(studyOf(pane));
+  return stays(to) && !stays(from) ? from : to;
+}
+/** One pane of a pair goes to where the other is now, or is going: that one may just have been sent there itself. */
+function bring(pair: Pair, goes: Pane = goesOf(pair)): void {
+  const { name, anyPlane, from, to } = pair;
+  const there = host?.pane((goes === to ? from : to).viewportId);
+  const index = there ? besideOf(name, going(there), goes, anyPlane) : null;
+  if (index !== null) {
+    host?.send(goes.viewportId, index);
+  }
+}
 /** Any other pair of the same two exams on screen is linked with them: a pane goes to where the one it shares a link with
  *  has just been `lined` up, else the earlier exam's to today's level. */
 function bringAlong(key: string, lined: readonly string[]): void {
-  for (const { name, anyPlane, from, to } of pairs().filter(pair => pair.key === key)) {
-    const [mine, theirs] = [from, to].map(({ viewportId }) => lined.includes(viewportId));
-    if (mine && theirs) {
-      continue;
-    }
-    const isFrom = mine !== theirs ? mine : showsPrior(to) || !showsPrior(from);
-    const [stays, goes] = isFrom ? [from, to] : [to, from];
-    const index = besideOf(name, stays, goes, anyPlane);
-    if (index !== null && index !== goes.index) {
-      host?.send(goes.viewportId, index);
+  for (const pair of pairs().filter(pair => pair.key === key)) {
+    const go = [pair.from, pair.to].filter(({ viewportId }) => !lined.includes(viewportId));
+    if (go.length) {
+      bring(pair, go.length === 1 ? go[0] : undefined);
     }
   }
 }
@@ -564,15 +675,59 @@ export function pressLink(viewportId: string): void {
     (pair.link.apart ? make : end)(pair);
   }
 }
+/** Whether two panes go by a line-up anywhere in the series they are in: axials angled to each disc can have one for the
+ *  upper discs and another for the lowest. */
+const goesBy = (lineUp: LineUp, { from, to }: Pair): boolean =>
+  [
+    [from, to],
+    [to, from],
+  ].some(([me, it]) => {
+    const [span, stack] = [seriesIn(me), placesOf(it.ids)];
+    return placesOf(me.ids).some(
+      (image, n) =>
+        n >= span.from &&
+        n <= span.to &&
+        !span.strays.has(n) &&
+        sidesOf(lineUp, image, stack, it.index) !== null
+    );
+  });
+/** Reset: the reader gives up where a pane was lined up with another exam in this plane. The two go by about there, on every
+ *  page, the prior at today's level. What is lined up in another plane or with another prior stays, and so do the panes
+ *  that go by it. */
+export function resetLink(viewportId: string): void {
+  if (!saysLinedUp(linkMarkOf(viewportId))) {
+    return;
+  }
+  const linked = pairs().filter(({ link }) => !link.apart);
+  const own = linked.filter(({ from, to }) => [from, to].some(p => p.viewportId === viewportId));
+  const given = new Set(own.flatMap(p => p.link.lineUps.filter(l => goesBy(l, p))));
+  const due = linked.filter(p => p.link.lineUps.some(l => given.has(l) && goesBy(l, p)));
+  stopRolling();
+  for (const key of new Set(own.map(p => p.key))) {
+    const link = linkOf(key);
+    setLink(key, { ...link, lineUps: link.lineUps.filter(l => !given.has(l)) });
+  }
+  // (one between two windows of today's goes once, by the one its mark speaks of)
+  const brought = new Set<string>();
+  for (const pair of due) {
+    const goes = goesOf(pair);
+    if (!brought.has(goes.viewportId)) {
+      brought.add(goes.viewportId);
+      bring(pair, goes);
+    }
+  }
+}
 /** Whether anything on screen rolls together with another exam; null: no two exams there could. */
 export function linksOnScreen(): 'linked' | 'apart' | null {
   const all = pairs();
   return all.length ? (all.some(pair => !pair.link.apart) ? 'linked' : 'apart') : null;
 }
-/** Asked by its key, its words or the menu, for all on screen: one key ends every link. `already`: they are as asked, and
- *  stay so (a line-up is made only of two that were rolled apart); `about`: and cannot be lined up. Null: there are no two
- *  exams to link. */
-export function askLink(ask: LinkAsk): 'linked' | 'apart' | 'already' | 'about' | null {
+/** `already`: they are as asked, and stay so (a line-up is made only of two that were rolled apart); `lined`: from where the
+ *  reader lined them up; `about`: and cannot be lined up. */
+export type LinkAnswer = 'linked' | 'apart' | 'already' | 'lined' | 'about';
+/** Asked by its key, its words or the menu, for all on screen: one key ends every link. Null: there are no two exams to
+ *  link. */
+export function askLink(ask: LinkAsk): LinkAnswer | null {
   const all = pairs();
   if (!all.length) {
     return null;
@@ -583,6 +738,9 @@ export function askLink(ask: LinkAsk): 'linked' | 'apart' | 'already' | 'about' 
   const asked = [...due.values()].filter(pair => pair.link.apart !== ending);
   asked.forEach(ending ? end : make);
   if (!asked.length) {
+    if (panesUp().some(({ viewportId }) => saysLinedUp(linkMarkOf(viewportId)))) {
+      return 'lined';
+    }
     return ending || all.some(({ placed }) => placed) ? 'already' : 'about';
   }
   return ending ? 'apart' : 'linked';

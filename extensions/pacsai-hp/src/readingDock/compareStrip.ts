@@ -24,6 +24,8 @@ export interface CompareStripView {
   shown: PairShown | null;
   /** A pane shows another exam than it was opened with. */
   strayed: boolean;
+  /** Their marks say "Link here" now. */
+  linkHere: boolean;
   /** The key that returns now ("Alt+C"), or null where none does. */
   key: string | null;
 }
@@ -202,10 +204,20 @@ export function createCompareStrip(
   };
 
   let drawn = '';
+  let place: HTMLElement | null = null;
+  const say = (line: string): void => {
+    if (place && place.textContent !== line) {
+      place.textContent = line;
+      place.title = line;
+    }
+  };
   const render = (view: CompareStripView | null): void => {
     el.style.display = view ? 'flex' : 'none';
-    const next = JSON.stringify(view);
+    const line = view ? placeLine(view.shown, view.strayed, view.linkHere) : '';
+    // (the panes' marks change that line alone: the words stay as the reader has scrolled them)
+    const next = JSON.stringify(view && { ...view, linkHere: null });
     if (next === drawn) {
+      say(line);
       return;
     }
     drawn = next;
@@ -215,32 +227,26 @@ export function createCompareStrip(
       foot.replaceChildren();
       return;
     }
-    const { ask, shown, strayed, key } = view;
+    const { ask, shown, key } = view;
     // Its date, and that what stands above is not that exam while it is not.
     const notYet = notYetWord(shown);
     const date = `${ask.prior.date.toUpperCase()}${notYet ? ` (${notYet})` : ''}`;
-    const line = placeLine(shown, strayed);
     columns.replaceChildren(
       column('today', 'TODAY', TODAYS, ask.today),
       column('prior', date, PRIORS, ask.prior)
     );
-    const place = make(
-      'span',
-      'place',
-      {
-        flex: '1 1 0',
-        minWidth: '0',
-        maxHeight: '30px',
-        padding: '0 14px',
-        color: '#A7B3C2',
-        fontSize: '12px',
-        lineHeight: '15px',
-        overflow: 'hidden',
-      },
-      line
-    );
-    place.title = line;
+    place = make('span', 'place', {
+      flex: '1 1 0',
+      minWidth: '0',
+      maxHeight: '30px',
+      padding: '0 14px',
+      color: '#A7B3C2',
+      fontSize: '12px',
+      lineHeight: '15px',
+      overflow: 'hidden',
+    });
     place.setAttribute('role', 'status');
+    say(line);
     const back = button(
       'return',
       key ? `Return ${key}` : 'Return',

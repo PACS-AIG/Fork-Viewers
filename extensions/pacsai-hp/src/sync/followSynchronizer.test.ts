@@ -13,6 +13,7 @@ import {
   linkMarkOf,
   offerLinks,
   pressLink,
+  resetLink,
   setLinkHost,
   type LinkHost,
 } from './paneLink';
@@ -135,9 +136,11 @@ const hang = (link: string, linked: readonly string[]) => {
       return { viewportId: id, ids, index: current, sentTo: sentTo(id) };
     },
     isPrior: study => study === 'P',
+    isToday: study => study === 'T',
     inOnePlane: () => true,
     about: (from, to) => about(from.ids, from.index, to.ids),
     send: sendPane,
+    rest: () => undefined,
   };
   setLinkHost(host);
 };
@@ -629,6 +632,34 @@ describe('lined up', () => {
       turn(false);
       roll('p', 45);
       expect(at()).toEqual([48, 45]);
+    });
+    it('then Reset, today’s own last image still to come: once it is there the two are at one level', () => {
+      turn(false);
+      slow.add('t').add('p');
+      roll('t', 41);
+      turn(true);
+      roll('p', 36);
+      expect(linkMarkOf('p')).toBe('here');
+      resetLink('p');
+      // (the image of the roll with Alt never comes now)
+      expect([panes.t.target, panes.p.target]).toEqual([41, 31]);
+      slow.clear();
+      settle();
+      expect([at(), linkMarkOf('p')]).toEqual([[41, 44], 'about']);
+    });
+    it('the same where that roll had put the prior on its very level, and its image comes last', () => {
+      roll('p', 28);
+      turn(false);
+      slow.add('t').add('p');
+      roll('t', 41);
+      turn(true);
+      // (cornerstone counts it as there before its picture has come, and is not asked for it again)
+      roll('p', 31);
+      panes.p.current = 31;
+      resetLink('p');
+      slow.clear();
+      settle();
+      expect([at(), linkMarkOf('p')]).toEqual([[41, 44], 'about']);
     });
     it('or today rolled on at once', () => {
       slow.add('p');

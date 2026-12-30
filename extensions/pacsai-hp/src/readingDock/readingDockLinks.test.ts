@@ -3,6 +3,7 @@
  * asked by its key and by the report's words. With a fake report and fake panes; everything here is invented.
  */
 import {
+  LINED_ALREADY_LINE,
   LINKED_ABOUT_LINE,
   LINKED_ALREADY_LINE,
   NOTHING_TO_LINK_LINE,
@@ -50,7 +51,11 @@ async function mounted({ on = true, listed = true, panes = true } = {}) {
     unmount: jest.fn(),
     commands: jest.fn(() => (listed ? [LINK] : [])),
   };
-  const state = { answer: 'linked' as 'linked' | 'apart' | null, canLineUp: true };
+  const state = {
+    answer: 'linked' as 'linked' | 'apart' | null,
+    already: 'already' as 'already' | 'lined' | 'about',
+  };
+  const unwatch = jest.fn();
   const paneLinks = {
     offer: jest.fn(),
     now: jest.fn(() => state.answer),
@@ -63,8 +68,9 @@ async function mounted({ on = true, listed = true, panes = true } = {}) {
       if (!was || was !== state.answer) {
         return state.answer;
       }
-      return was === 'apart' || state.canLineUp ? ('already' as const) : ('about' as const);
+      return was === 'apart' ? ('already' as const) : state.already;
     }),
+    watch: jest.fn(() => unwatch),
   };
   dock = createReadingDock({
     win: window,
@@ -100,16 +106,19 @@ async function mounted({ on = true, listed = true, panes = true } = {}) {
     document.body.dispatchEvent(e);
     return e.defaultPrevented;
   };
-  return { options, handle, paneLinks, state, press, links: () => dock!.getSnapshot().links };
+  const links = () => dock!.getSnapshot().links;
+  return { options, handle, paneLinks, unwatch, state, press, links };
 }
 
 it('offered while the app’s switch is on, and no longer once the report is gone', async () => {
-  const { paneLinks, links, options } = await mounted();
+  const { paneLinks, unwatch, links, options } = await mounted();
   expect(paneLinks.offer.mock.calls).toEqual([[true]]);
   expect(links()).toEqual({ on: true, state: 'linked', asks: 0 });
   expect(typeof options.onLinkRequest).toBe('function');
+  expect(unwatch).not.toHaveBeenCalled();
   await dock!.destroy();
   expect(paneLinks.offer).toHaveBeenLastCalledWith(false);
+  expect(unwatch).toHaveBeenCalledTimes(paneLinks.watch.mock.calls.length);
 });
 
 it('the key ends it and makes it, once a press; the words say which', async () => {
@@ -133,8 +142,12 @@ it('asked for what is so already, it says what to do instead', async () => {
   const line = () => dock!.getSnapshot().place.line;
   options.onLinkRequest('link');
   expect(line()).toBe(LINKED_ALREADY_LINE);
-  // (and does not where these two cannot be lined up)
-  state.canLineUp = false;
+  // (lined up by the reader, how to undo that)
+  state.already = 'lined';
+  options.onLinkRequest('link');
+  expect(line()).toBe(LINED_ALREADY_LINE);
+  // (and neither where these two cannot be lined up)
+  state.already = 'about';
   options.onLinkRequest('link');
   expect(line()).toBe(LINKED_ABOUT_LINE);
   options.onLinkRequest('unlink');

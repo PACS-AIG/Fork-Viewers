@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 
-import { linkMarkOf, pressLink, subscribeLinks, type LinkMark } from '../sync/paneLink';
+import {
+  linkMarkOf,
+  pressLink,
+  resetLink,
+  saysLinedUp,
+  subscribeLinks,
+  type LinkMark,
+} from '../sync/paneLink';
 import { wheelAgain } from '../sync/rollAlone';
 
 /**
@@ -10,10 +17,15 @@ import { wheelAgain } from '../sync/rollAlone';
  * adds it to `viewportOverlay.topRight`.
  *
  * "≈" is "about", and "Link here" is what to press next: the words carry the meaning, not the colour.
+ *
+ * Beside a mark that says the reader has lined the two up stands Reset, back to "≈" (one rolled away with Alt was level
+ * with the other again only once rolled back by eye). To its left, and the mark of one width whatever it says: it is under
+ * the pointer that has just pressed it, or rolls over it, and neither may move from there.
  */
 export const LINK_OVERLAY_ITEM_ID = 'pacsai-link-mark';
 
-const IN_ONE_GO = 'Or hold Alt and roll one to line it up in one go.';
+const IN_ONE_GO =
+  'Or hold Alt and roll one to line it up: they go on together from where you let go.';
 const BY_ABOUT = 'The two roll together, at about the same level. Press to roll each alone.';
 const MARKS: Readonly<Record<LinkMark, { text: string; title: string; tone: Tone }>> = {
   about: { text: '≈ Linked', title: `${BY_ABOUT} ${IN_ONE_GO}`, tone: 'quiet' },
@@ -42,6 +54,8 @@ const MARKS: Readonly<Record<LinkMark, { text: string; title: string; tone: Tone
   },
 };
 
+const RESET = 'Forget where you lined them up, and roll the two together at about the same level.';
+
 type Tone = 'quiet' | 'on' | 'end' | 'next';
 const CLEAR = 'rgba(0, 0, 0, 0.55)';
 const CYAN = '#5FD0F5';
@@ -50,6 +64,41 @@ const TONES: Readonly<Record<Tone, React.CSSProperties>> = {
   on: { background: CLEAR, borderColor: CYAN, color: CYAN },
   end: { background: CLEAR, borderColor: '#FBBF24', color: '#FBBF24' },
   next: { background: CYAN, borderColor: CYAN, color: '#04121C' },
+};
+
+const BUTTON: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 5,
+  padding: '1px 7px',
+  borderRadius: 4,
+  borderWidth: 1,
+  borderStyle: 'solid',
+  font: 'inherit',
+  fontWeight: 600,
+  whiteSpace: 'nowrap',
+  cursor: 'pointer',
+  // The overlay corner is pointer-events:none, and the minimap's strip (z 20) can lie over it: as the PRIOR tag.
+  pointerEvents: 'auto',
+  position: 'relative',
+  zIndex: 30,
+};
+/** As wide as "Ends here", the longest it says. */
+const MARK: React.CSSProperties = { ...BUTTON, justifyContent: 'center', minWidth: 97 };
+/** Out of sight at once, but the pointer's for as long as a double-click takes: its second press would be the image's, and
+ *  make the pane large. */
+const GONE: React.CSSProperties = {
+  visibility: 'hidden',
+  opacity: 0,
+  transition: 'visibility 0s 500ms',
+};
+/** The mark at the right; Reset beside it, or under it where the corner is too narrow for both. */
+const ROW: React.CSSProperties = {
+  display: 'flex',
+  flexDirection: 'row-reverse',
+  flexWrap: 'wrap',
+  gap: 4,
+  marginTop: 4,
 };
 
 const Chain = () => (
@@ -76,14 +125,24 @@ const stop = (event: React.SyntheticEvent) => {
   event.stopPropagation();
 };
 
+/** A double-click is one press: its second would undo the first, or line up what the reader has not. */
+const onPress = (press: (viewportId: string) => void, viewportId: string) => {
+  return (event: React.MouseEvent) => {
+    stop(event);
+    if (event.detail < 2) {
+      press(viewportId);
+    }
+  };
+};
+
 export function LinkMarkButton({ viewportId, element }: { viewportId: string; element?: Element }) {
   const mark = useSyncExternalStore(subscribeLinks, () => linkMarkOf(viewportId));
-  const button = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
   const shown = mark !== null;
 
   // Pressed, the next thing is to roll, with the pointer still on it: the mark hands the wheel to its pane.
   useEffect(() => {
-    const el = button.current;
+    const el = row.current;
     if (!shown || !el || !element) {
       return;
     }
@@ -101,44 +160,35 @@ export function LinkMarkButton({ viewportId, element }: { viewportId: string; el
   }
   const { text, title, tone } = MARKS[mark];
   return (
-    <button
-      ref={button}
-      type="button"
-      data-cy="link-mark"
-      data-link={mark}
-      title={title}
-      onMouseDown={stop}
-      onDoubleClick={stop}
-      onClick={event => {
-        stop(event);
-        // (a double-click is one press: its second would line up what the reader has not)
-        if (event.detail < 2) {
-          pressLink(viewportId);
-        }
-      }}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: 5,
-        marginTop: 4,
-        padding: '1px 7px',
-        borderRadius: 4,
-        borderWidth: 1,
-        borderStyle: 'solid',
-        font: 'inherit',
-        fontWeight: 600,
-        whiteSpace: 'nowrap',
-        cursor: 'pointer',
-        // The overlay corner is pointer-events:none, and the minimap's strip (z 20) can lie over it: as the PRIOR tag.
-        pointerEvents: 'auto',
-        position: 'relative',
-        zIndex: 30,
-        ...TONES[tone],
-      }}
+    <div
+      ref={row}
+      style={ROW}
     >
-      <Chain />
-      {text}
-    </button>
+      <button
+        type="button"
+        data-cy="link-mark"
+        data-link={mark}
+        title={title}
+        onMouseDown={stop}
+        onDoubleClick={stop}
+        onClick={onPress(pressLink, viewportId)}
+        style={{ ...MARK, ...TONES[tone] }}
+      >
+        <Chain />
+        {text}
+      </button>
+      <button
+        type="button"
+        data-cy="link-reset"
+        title={RESET}
+        onMouseDown={stop}
+        onDoubleClick={stop}
+        onClick={onPress(resetLink, viewportId)}
+        style={{ ...BUTTON, ...TONES.quiet, ...(saysLinedUp(mark) ? {} : GONE) }}
+      >
+        Reset
+      </button>
+    </div>
   );
 }
 

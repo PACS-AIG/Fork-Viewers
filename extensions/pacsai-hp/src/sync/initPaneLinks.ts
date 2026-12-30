@@ -3,6 +3,7 @@
  * are linked, from the grid (the layouts name each pane's links), and what each shows, from cornerstone.
  */
 import { Enums, eventTarget, getEnabledElement, metaData } from '@cornerstonejs/core';
+import { stopCoasts } from '../momentum/initMomentumScroll';
 import { getShownRole } from '../priors/roleRegistry';
 import { getImagePlane } from '../utils/getImagePlane';
 import { aboutInPlane, planeOfImageId } from './createAllInOneScrollSynchronizer';
@@ -74,6 +75,8 @@ export default function initPaneLinks({
     planes.set(displaySet, { of: own.length, plane });
     return plane;
   };
+  const roleOf = (study: string) =>
+    getShownRole(study, hangingProtocolService?.getState?.()?.activeStudyUID);
   setMetadataReader((module, imageId) => metaData.get(module, imageId));
   setLinkHost({
     panes: () => {
@@ -103,16 +106,15 @@ export default function initPaneLinks({
     },
     pane,
     // (any exam but today's and its session's: the reader may hang one that is not the case's chosen prior)
-    isPrior: study => {
-      const role = getShownRole(study, hangingProtocolService?.getState?.()?.activeStudyUID);
-      return role !== 'current' && role !== 'sibling';
-    },
+    isPrior: study => !['current', 'sibling'].includes(roleOf(study) ?? ''),
+    isToday: study => roleOf(study) === 'current',
     inOnePlane: (x, y) => {
       const plane = planeShown(x);
       return plane !== undefined && plane === planeShown(y);
     },
     about: (from, to, anyPlane) => (anyPlane ? aboutInPlane : about)(from.ids, from.index, to.ids),
     send: sendPane,
+    rest: stopCoasts,
   });
 
   const { GRID_STATE_CHANGED, LAYOUT_CHANGED, VIEWPORTS_READY } = viewportGridService.EVENTS;

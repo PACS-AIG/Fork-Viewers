@@ -4,7 +4,7 @@
  * before its neighbour's or after it, and need not be the one OHIF then puts the pane on (the image it remembers of that
  * stack).
  */
-import { bringBeside, linkedPanes, linksOffered, showsPrior, type Pane } from './paneLink';
+import { bringBeside, goBy, linkedPanes, linksOffered, showsPrior, type Pane } from './paneLink';
 import { oppositeWays, placesOf, spanAt, stackName } from './stackPlaces';
 
 /** A pane whose stack is up: the first image of it has come, or will not. */
@@ -83,14 +83,17 @@ const fromOppositeEnds = (x: Pane, y: Pane): boolean => {
  *  take the other to its last. (Of an all-in-one's series, some may be: it is asked at every image.) */
 const goesToOnePlace = (x: Pane, y: Pane): boolean => linksOffered() || fromOppositeEnds(x, y);
 
-/** The panes that stand beside each other, both up, two by two, by their link and their openings. */
+/** The panes that stand beside each other, both up, two by two, by their link and their openings; two that go by a third exam
+ *  also by that one: once it is gone they go to one place anew. */
 let met: ReadonlySet<string> = new Set();
-const meeting = (name: string, x: Opening, y: Opening): string =>
-  [name, Math.min(x.id, y.id), Math.max(x.id, y.id)].join('|');
+function meeting(name: string, anyPlane: boolean, x: Standing, y: Standing): string {
+  const [first, second] = [x, y].map(({ opening }) => opening.id).sort((a, b) => a - b);
+  return [name, goBy(name, x.pane, y.pane, anyPlane), first, second].join('|');
+}
 const hasNotMet = (pair: string): boolean => !met.has(pair);
 /** Whether the other pane goes along with a roll of this one: not before the two have met. But a prior still on its way up
  *  goes along with today's: it need not show its first image before. */
-export function goesAlong(name: string, me: Pane, it: Pane): boolean {
+export function goesAlong(name: string, me: Pane, it: Pane, anyPlane = false): boolean {
   if (!goesToOnePlace(me, it)) {
     return true;
   }
@@ -98,7 +101,11 @@ export function goesAlong(name: string, me: Pane, it: Pane): boolean {
   if (!mine || !theirs) {
     return !!mine && showsPrior(it) && !showsPrior(me);
   }
-  const haveMet = met.has(meeting(name, mine, theirs));
+  const [x, y] = [
+    { pane: me, opening: mine },
+    { pane: it, opening: theirs },
+  ];
+  const haveMet = met.has(meeting(name, anyPlane, x, y));
   if (!haveMet) {
     // (a pair only since the one was rolled into the other's plane: put up by hand, an all-in-one beside a series)
     meetSoon();
@@ -115,7 +122,7 @@ export function placePanes(): void {
       return opening ? [{ pane, opening }] : [];
     });
     const pairs = standing.flatMap((x, i) =>
-      standing.slice(i + 1).map(y => meeting(name, x.opening, y.opening))
+      standing.slice(i + 1).map(y => meeting(name, anyPlane, x, y))
     );
     const unmet = pairs.filter(hasNotMet);
     pairs.forEach(pair => now.add(pair));
@@ -124,7 +131,7 @@ export function placePanes(): void {
     }
     const stays = anchorOf(standing);
     for (const it of standing) {
-      const isUnmet = unmet.includes(meeting(name, stays.opening, it.opening));
+      const isUnmet = unmet.includes(meeting(name, anyPlane, stays, it));
       if (isUnmet && goesToOnePlace(stays.pane, it.pane)) {
         const [there, goes] = [stays.pane.viewportId, it.pane.viewportId];
         bringBeside(name, there, goes, anyPlane, isBackBeside(it, stays));
