@@ -145,6 +145,11 @@ interface CsViewport {
   /** A stack viewport's: show the image at this index, and the index it shows. */
   setImageIdIndex?: (index: number) => unknown;
   getCurrentImageIdIndex?: () => number;
+  /** ... roll it by so many images, from the one it was last rolled to. */
+  scroll?: (by: number, waits?: boolean) => void;
+  getTargetImageIdIndex?: () => number;
+  /** ... with `waits`, an image not loaded yet is asked for a moment later (cornerstone's own, not in its types). */
+  debouncedTimeout?: number;
 }
 
 /** A measured line as last drawn on a view: its entry, label and ends (canvas px). */
@@ -1578,6 +1583,25 @@ export function createAnatomyOverlay({
   }
 
   /**
+   * A stack to its image `index`, as a roll takes it there. The next turn of
+   * the wheel, the image number and the scroll bar go by where the stack was
+   * last rolled to, which setImageIdIndex leaves as it was: brought from image
+   * 7 to 41, it still said 7, and a turn of the wheel showed 8. So the image
+   * is asked for (a load that fails is swallowed here, not left to the page's
+   * error notice), then the stack is rolled to where it already is.
+   *
+   * A roll alone asks for an image not loaded yet only 40 ms later: a pane
+   * measured again in that time is put back on the image it was on, and the
+   * timer takes the stack to its image whenever it fires. So none is left
+   * running: not an earlier roll's, and none of this one's.
+   */
+  function goToImage(vp: CsViewport, index: number) {
+    clearTimeout(vp.debouncedTimeout);
+    void Promise.resolve(vp.setImageIdIndex?.(index)).catch(() => {});
+    vp.scroll?.(index - (vp.getTargetImageIdIndex?.() ?? index), false);
+  }
+
+  /**
    * Whether a point lies on a stack's image `index`: within half the stack's
    * spacing there (to its neighbours of the same series) of its plane, give
    * or take half a millimetre, and inside its rows and columns.
@@ -1646,7 +1670,7 @@ export function createAnatomyOverlay({
           return null;
         }
         stopCine(vp);
-        void Promise.resolve(vp.setImageIdIndex(best)).catch(() => {});
+        goToImage(vp, best);
         return { index: best };
       }
       stopCine(vp);

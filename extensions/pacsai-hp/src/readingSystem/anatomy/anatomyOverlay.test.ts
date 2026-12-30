@@ -143,6 +143,56 @@ function registerImages(series: string, prefix: string, shift = 0) {
 }
 
 /**
+ * How a stack moves, as cornerstone 2.17.2 has it. setImageIdIndex shows an
+ * image and leaves the target where it was. A roll (`scroll`; a turn of the
+ * wheel is one image) goes on from the target, and tells of the image it goes
+ * to: the image number and the scroll bar go by that (`told`). With `waits` it
+ * asks for an image not loaded yet a moment later, by a timer that a roll to a
+ * loaded one leaves running.
+ */
+function stackMoves(count: number, shown: () => number, show: (index: number) => void) {
+  const stack = {
+    target: shown(),
+    told: [] as number[],
+    unloaded: new Set<number>(),
+    /** Images the archive does not have, and whether a handler took each failure. */
+    missing: new Set<number>(),
+    failures: [] as jest.SpyInstance[],
+  };
+  const vp = {
+    debouncedTimeout: undefined as number | undefined,
+    getTargetImageIdIndex: () => stack.target,
+    setImageIdIndex: jest.fn((index: number) => {
+      if (index === shown()) {
+        return Promise.resolve();
+      }
+      show(index);
+      if (!stack.missing.has(index)) {
+        return Promise.resolve();
+      }
+      const failed = Promise.reject(new Error('no such image'));
+      stack.failures.push(jest.spyOn(failed, 'then'));
+      return failed;
+    }) as jest.Mock | undefined,
+    scroll: jest.fn((by: number, waits = true) => {
+      const target = Math.min(count - 1, Math.max(0, stack.target + by));
+      const moved = target !== stack.target;
+      stack.target = target;
+      if (waits && stack.unloaded.has(target)) {
+        window.clearTimeout(vp.debouncedTimeout);
+        vp.debouncedTimeout = window.setTimeout(() => void vp.setImageIdIndex?.(target), 10);
+      } else {
+        void vp.setImageIdIndex?.(target);
+      }
+      if (moved) {
+        stack.told.push(target);
+      }
+    }),
+  };
+  return { stack, vp };
+}
+
+/**
  * A viewport showing image `slice` of a stack, one CSS pixel per image pixel
  * (or `scale`), pixel (0, 0)'s centre at (0.5, 0.5). With `cpu`, its world is
  * cornerstone's CPU path's: the first pixel's corner, not its centre, at
@@ -160,7 +210,14 @@ function viewport(id: string, prefix: string, slice = 3, cpu = false, scale = 1)
   Object.defineProperty(inner, 'clientWidth', { value: GRID.nx * scale });
   Object.defineProperty(inner, 'clientHeight', { value: GRID.ny * scale });
   const state = { slice };
-  const vp = {
+  const { stack, vp: moves } = stackMoves(
+    GRID.nz,
+    () => state.slice,
+    index => {
+      state.slice = index;
+    }
+  );
+  const vp = Object.assign(moves, {
     id,
     element,
     getImageIds: () => Array.from({ length: GRID.nz }, (_, k) => `${prefix}${k}`),
@@ -172,16 +229,13 @@ function viewport(id: string, prefix: string, slice = 3, cpu = false, scale = 1)
       -6 + 2 * (cpu ? y / scale : y / scale - 0.5),
       10 + 3 * state.slice,
     ],
-    setImageIdIndex: jest.fn((index: number) => {
-      state.slice = index;
-    }) as jest.Mock | undefined,
     jumpToWorld: jest.fn((world: number[]) => {
       state.slice = Math.round((world[2] - 10) / 3);
       return true;
     }),
-  };
+  });
   cs.enabled.set(element, { viewport: vp });
-  return { element, inner, vp, state };
+  return { element, inner, vp, state, stack };
 }
 
 // ---- other series of the acquisition ------------------------------------------------
@@ -254,7 +308,14 @@ function coronalViewport(
   Object.defineProperty(inner, 'clientWidth', { value: 8 });
   Object.defineProperty(inner, 'clientHeight', { value: 9 });
   const state = { index };
-  const vp = {
+  const { stack, vp: moves } = stackMoves(
+    ys.length,
+    () => state.index,
+    n => {
+      state.index = n;
+    }
+  );
+  const vp = Object.assign(moves, {
     id,
     element,
     getImageIds: () => idsOf(prefix, ys),
@@ -265,13 +326,10 @@ function coronalViewport(
       ys[state.index],
       top - 1.5 * (cpu ? y : y - 0.5),
     ],
-    setImageIdIndex: jest.fn((n: number) => {
-      state.index = n;
-    }),
     jumpToWorld: jest.fn(() => true),
-  };
+  });
   cs.enabled.set(element, { viewport: vp });
-  return { element, inner, vp, state };
+  return { element, inner, vp, state, stack };
 }
 
 const rendered = (el: HTMLElement) =>
@@ -518,6 +576,105 @@ describe('the anatomy layers on the viewports (RS-36)', () => {
     overlay.destroy();
   });
 
+  it('goes on from the image it brought a stack to: the next turn of the wheel, the image number and the scroll bar', async () => {
+    const store = await loadedStore();
+    registerImages(SERIES, 'a');
+    const { element, vp, state, stack } = viewport('vp1', 'a', 4);
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element });
+    store.select('0/total/1');
+    expect([state.slice, stack.target, stack.told]).toEqual([1, 1, [1]]);
+    vp.scroll(1);
+    expect([state.slice, stack.told]).toEqual([2, [1, 2]]);
+    // On the image already: nothing to tell.
+    store.select('0/total/2'); // the spleen, on slice 3
+    vp.scroll(-2);
+    stack.told.length = 0;
+    store.select('0/total/1');
+    expect([state.slice, stack.target, stack.told]).toEqual([1, 1, []]);
+    overlay.destroy();
+  });
+
+  it('a jump comes last: a roll still waiting for its image does not take the stack from the structure', async () => {
+    const store = await loadedStore();
+    registerImages(SERIES, 'a');
+    const { element, vp, state, stack } = viewport('vp1', 'a', 4);
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element });
+    const wait = () => new Promise(r => setTimeout(r, 25));
+    stack.unloaded.add(3);
+    vp.scroll(-1);
+    expect([state.slice, stack.target]).toEqual([4, 3]);
+    store.select('0/total/1');
+    await wait();
+    expect([state.slice, stack.target]).toEqual([1, 1]);
+    // Nor where the stack was on the structure's image, on its way from it.
+    stack.unloaded.add(2);
+    vp.scroll(1);
+    expect([state.slice, stack.target]).toEqual([1, 2]);
+    store.select(null);
+    store.select('0/total/1');
+    await wait();
+    expect([state.slice, stack.target]).toEqual([1, 1]);
+    overlay.destroy();
+  });
+
+  it('asks for the image at once, not loaded yet or not: a pane measured again meanwhile is put back on the image it is on', async () => {
+    const store = await loadedStore();
+    registerImages(SERIES, 'a');
+    const { element, vp, state, stack } = viewport('vp1', 'a', 4);
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element });
+    stack.unloaded.add(1);
+    store.select('0/total/1');
+    expect([state.slice, stack.target]).toEqual([1, 1]);
+    // Rolled on at once: nothing of the jump brings the stack back.
+    vp.scroll(1);
+    await new Promise(r => setTimeout(r, 25));
+    expect([state.slice, stack.target]).toEqual([2, 2]);
+    overlay.destroy();
+  });
+
+  it('an image that does not load, and a viewport that is gone, are nothing to the page', async () => {
+    const store = await loadedStore();
+    registerImages(SERIES, 'a');
+    const { element, vp, state, stack } = viewport('vp1', 'a', 4);
+    const overlay = createAnatomyOverlay({ store, services: null, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element });
+    stack.missing.add(1);
+    store.select('0/total/1');
+    // Its one failed load has a handler (the page reports a rejection that has none).
+    expect(stack.failures).toHaveLength(1);
+    expect(stack.failures[0]).toHaveBeenCalledWith(undefined, expect.any(Function));
+    // The wheel goes on from it all the same.
+    vp.scroll(1);
+    expect(state.slice).toBe(2);
+    vp.setImageIdIndex = jest.fn(() => {
+      throw new Error('The stack viewport has been destroyed');
+    });
+    expect(() => store.select('0/total/2')).not.toThrow();
+    expect(store.harnessState()).toMatchObject({ counts: { jumps: 2, jumpMisses: 1 } });
+    overlay.destroy();
+  });
+
+  it('stops a cine playing in a viewport it moves', async () => {
+    const store = await loadedStore();
+    registerImages(SERIES, 'a');
+    const { element, state } = viewport('vp1', 'a', 4);
+    const stopClip = jest.fn();
+    const setCine = jest.fn();
+    const services: OverlayServices = {
+      cineService: { getState: () => ({ isCineEnabled: true }), stopClip, setCine },
+    };
+    const overlay = createAnatomyOverlay({ store, services, cornerstone, win });
+    fire('CORNERSTONE_ELEMENT_ENABLED', { element });
+    store.select('0/total/1');
+    expect(state.slice).toBe(1);
+    expect(stopClip).toHaveBeenCalledWith(element, { viewportId: 'vp1' });
+    expect(setCine).toHaveBeenCalledWith({ id: 'vp1', isPlaying: false });
+    overlay.destroy();
+  });
+
   it("moves a volume viewport's camera to the structure (jumpToWorld), having no stack index to set", async () => {
     const store = await loadedStore();
     registerImages(SERIES, 'a');
@@ -572,6 +729,8 @@ describe('the anatomy layers on the viewports (RS-36)', () => {
     runFrames();
     expect(only.vp.setImageIdIndex).toHaveBeenCalledWith(3);
     expect(only.state.slice).toBe(3);
+    only.vp.scroll(1);
+    expect(only.state.slice).toBe(4);
     overlay.destroy();
   });
 
@@ -763,6 +922,11 @@ describe('the anatomy layers on other series of the same acquisition (RS-36)', (
     expect(cor.vp.setImageIdIndex).toHaveBeenCalledWith(4);
     expect(far.vp.setImageIdIndex).not.toHaveBeenCalled();
     expect(short.vp.setImageIdIndex).not.toHaveBeenCalled();
+    axial.vp.scroll(1);
+    cor.vp.scroll(1);
+    expect([axial.state.slice, cor.state.index, far.state.index, short.state.index]).toEqual([
+      2, 5, 0, 1,
+    ]);
     expect(setDisplaySetsForViewports).not.toHaveBeenCalled();
     expect(overlay.harnessState()).toMatchObject({ counts: { jumps: 2 } });
     overlay.destroy();
@@ -1239,6 +1403,7 @@ describe('a measured line on the views (RS-36, contract 1.11 canonical line; 1.2
     // Its instance is image 2 (2.25.1102).
     expect(stack.vp.setImageIdIndex).toHaveBeenCalledWith(2);
     expect(stack.state.slice).toBe(2);
+    expect(stack.stack.target).toBe(2);
     rendered(stack.element);
     runFrames();
     expect(drawnLines(overlay)).toHaveLength(1);

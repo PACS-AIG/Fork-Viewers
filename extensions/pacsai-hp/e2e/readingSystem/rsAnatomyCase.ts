@@ -17,11 +17,12 @@
  * lists the structures head to feet with their volumes; a click on a structure
  * brings its slice into the viewport, where each label is drawn exactly over
  * its block on the rendered image (a flipped axis would put it over the
- * other side); hovering names the structure; the bar's button turns the
- * layers off and on. Then the structures in 3D (contract 1.17's display
- * surfaces, a box around each block): drawn from the front with the liver on
- * the left, following the tab's switches, enlarged over the images beside the
- * report column and back with Esc; without WebGL, the view says so.
+ * other side), and the wheel goes on from that slice; hovering names the
+ * structure; the bar's button turns the layers off and on. Then the structures
+ * in 3D (contract 1.17's display surfaces, a box around each block): drawn from
+ * the front with the liver on the left, following the tab's switches, enlarged
+ * over the images beside the report column and back with Esc; without WebGL,
+ * the view says so.
  */
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -713,6 +714,18 @@ export const renderingOf = (page: Page) =>
     return vp ? (vp.useCPURendering ? 'cpu' : 'gpu') : null;
   });
 
+/** The image the labelled viewport is on, and the one its corner says ("I: 11 (11/20)"), counted from 1. */
+const imageShown = (page: Page) =>
+  page.evaluate(() => {
+    const layer = document.querySelector('canvas[data-pacsai-anatomy-layer]');
+    const element = layer?.parentElement?.parentElement as HTMLDivElement | null | undefined;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const vp = element && (window as any).cornerstone?.getEnabledElement(element)?.viewport;
+    const corner = (element?.closest('[data-cy="viewport-pane"]') as HTMLElement | null)?.innerText;
+    const says = /I:\s*\d+\s*\((\d+)\/\d+\)/.exec(corner ?? '')?.[1];
+    return vp ? { on: vp.getCurrentImageIdIndex() + 1, says: Number(says) } : null;
+  });
+
 /** Cornerstone falls back to its CPU path without WebGL; SwiftShader gives headless Chrome WebGL. */
 export const CPU_ARGS = ['--disable-webgl', '--disable-webgl2'];
 export const WEBGL_ARGS = [
@@ -921,6 +934,17 @@ export function defineAnatomyTest(want: 'cpu' | 'gpu'): void {
         path: path.join(__dirname, 'test-results', `anatomy-layers-${rendering}.png`),
       });
     }
+
+    // The wheel goes on from the image the click brought, and so does the image number: one on, one back.
+    const { on } = (await imageShown(page))!;
+    expect(on).toBeGreaterThan(2);
+    await expect.poll(() => imageShown(page)).toEqual({ on, says: on });
+    const view = (await page.locator('canvas[data-pacsai-anatomy-layer]').first().boundingBox())!;
+    await page.mouse.move(view.x + view.width / 2, view.y + view.height / 2);
+    await page.mouse.wheel(0, 100);
+    await expect.poll(() => imageShown(page)).toEqual({ on: on + 1, says: on + 1 });
+    await page.mouse.wheel(0, -100);
+    await expect.poll(() => imageShown(page)).toEqual({ on, says: on });
 
     // The skull's midline (D-288; contract 1.22's brief), dashed over the image on the same view:
     // through the liver block's centre on cornerstone's own canvas, leaning 6 degrees from the
