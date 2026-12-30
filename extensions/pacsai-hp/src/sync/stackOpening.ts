@@ -76,7 +76,7 @@ function anchorOf(panes: readonly Standing[]): Standing {
 
 /** Whether the series two panes are in are numbered from opposite ends of the body. */
 const fromOppositeEnds = (x: Pane, y: Pane): boolean => {
-  const [mine, theirs] = [x, y].map(({ ids, index }) => spanAt(placesOf(ids), index).way);
+  const [mine, theirs] = [x, y].map(({ ids, index }) => spanAt(placesOf(ids), index));
   return oppositeWays(mine, theirs);
 };
 /** With links not offered, a pane's first image is a roll as it ever was; but of two numbered from opposite ends it would

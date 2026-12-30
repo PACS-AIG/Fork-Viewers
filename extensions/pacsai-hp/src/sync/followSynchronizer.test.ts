@@ -135,7 +135,7 @@ const hang = (link: string, linked: readonly string[]) => {
       return { viewportId: id, ids, index: current, sentTo: sentTo(id) };
     },
     isPrior: study => study === 'P',
-    inOnePlane: () => false,
+    inOnePlane: () => true,
     about: (from, to) => about(from.ids, from.index, to.ids),
     send: sendPane,
   };
@@ -194,6 +194,26 @@ describe.each([false, true])('linked by the place in the scan (offered: %s)', of
     expect(at()).toEqual([59, 0]);
     roll('p', 63);
     expect(at()).toEqual([0, 63]);
+  });
+  it('so do two of a head that lay turned, however far; across each other, by number as ever', () => {
+    const turned = (nod: number, up = true, was = 0) =>
+      open({ ...today, lying: { nod: was } }, { ...prior, up, lying: { nod } });
+    for (const [was, is] of [
+      [0, 63],
+      [-55, 55],
+    ]) {
+      turned(is, true, was);
+      roll('t', 0);
+      expect(at()).toEqual([0, 63]);
+      turned(is, false, was);
+      roll('t', 59);
+      expect(at()).toEqual([59, 63]);
+    }
+    // (with links offered, across each other they are not linked)
+    turned(85);
+    const was = at()[1];
+    roll('t', 59);
+    expect(at()).toEqual([59, offered ? was : 63]);
   });
   it('an image the other pane passes on a slow line, or one that takes long, pulls nothing back', () => {
     roll('t', 10);

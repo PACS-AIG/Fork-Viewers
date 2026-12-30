@@ -57,9 +57,8 @@ it('says how the pane is linked, and pressed changes it', async () => {
 });
 
 it('says how to line them up only where they can be', () => {
-  const titles = [18, -30].map(tilt => {
-    panes[0] = { ...panes[0], ids: cut({ ...today, tilt }) };
-    panes[1] = { ...panes[1], ids: cut({ ...prior, tilt: 18 }) };
+  const titles = [false, true].map(placeless => {
+    panes[0] = { ...panes[0], ids: cut({ ...today, placeless }) };
     const { unmount } = render(<>{linkOverlayItem.contentF({ viewportId: 'p' })}</>);
     const [text, title] = [mark()?.textContent, mark()?.title];
     unmount();

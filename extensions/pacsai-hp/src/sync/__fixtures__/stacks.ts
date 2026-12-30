@@ -16,10 +16,10 @@ export interface Cut {
   up?: boolean;
   /** Its columns run the other way, so its normal does. */
   over?: boolean;
-  /** Tilted about x, in degrees, as a head often is. */
+  /** Its slices tilted about x, in degrees, the body lying as ever. */
   tilt?: number;
-  /** Its own rows and columns, of a head that lay turned. */
-  turned?: readonly [readonly [number, number, number], readonly [number, number, number]];
+  /** The body lay turned in the scanner, and its slices with it: nodding about x, then turned about z, in degrees. */
+  lying?: { nod?: number; turn?: number };
   /** Its images say nothing of where they lie. */
   placeless?: boolean;
   /** Another image of the same levels (a second echo). */
@@ -30,10 +30,14 @@ type Vec = [number, number, number];
 const known = new Map<string, { cut: Cut; index: number }>();
 const SIZE = 101;
 
-const axes = ({ plane = 'ax', tilt = 0, over = false, turned }: Cut): [Vec, Vec] => {
-  if (turned) {
-    return [[...turned[0]], [...turned[1]]];
-  }
+/** Where something of the body is in the scanner. */
+const inScanner = ([x, y, z]: Vec, { lying: { nod = 0, turn = 0 } = {} }: Cut): Vec => {
+  const [n, t] = [nod, turn].map(degrees => (degrees * Math.PI) / 180);
+  const back = y * Math.cos(n) - z * Math.sin(n);
+  const up = y * Math.sin(n) + z * Math.cos(n);
+  return [x * Math.cos(t) - back * Math.sin(t), x * Math.sin(t) + back * Math.cos(t), up];
+};
+const axes = ({ plane = 'ax', tilt = 0, over = false }: Cut): [Vec, Vec] => {
   const a = (tilt * Math.PI) / 180;
   const row: Vec = plane === 'sag' ? [0, 1, 0] : [1, 0, 0];
   const column: Vec = plane === 'ax' ? [0, Math.cos(a), Math.sin(a)] : [0, 0, -1];
@@ -52,10 +56,12 @@ export function cut(scan: Cut): string[] {
     tilt = 0,
     up = false,
     placeless = false,
+    lying: { nod = 0, turn = 0 } = {},
   } = scan;
   return Array.from({ length: count }, (_, i) => {
     const id = [
       ...[study, series, plane, top, step, count, tilt, up, scan.over, placeless, scan.echo],
+      ...[nod, turn],
       i,
     ].join('/');
     known.set(id, { cut: scan, index: up ? count - 1 - i : i });
@@ -85,10 +91,11 @@ export const images = {
     if (module !== 'imagePlaneModule') {
       return undefined;
     }
-    const [rowCosines, columnCosines] = axes(image.cut);
     const along = top - image.index * step;
-    const centre: Vec =
-      plane === 'ax' ? [0, 0, along] : plane === 'cor' ? [0, along, 0] : [along, 0, 0];
+    const [rowCosines, columnCosines, centre] = [
+      ...axes(image.cut),
+      (plane === 'ax' ? [0, 0, along] : plane === 'cor' ? [0, along, 0] : [along, 0, 0]) as Vec,
+    ].map(v => inScanner(v, image.cut));
     return {
       frameOfReferenceUID: placeless ? undefined : (space ?? undefined),
       rows: SIZE,

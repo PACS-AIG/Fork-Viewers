@@ -56,9 +56,9 @@ const warnBailOnce = (reason: string, srcId: string, tgtId: string, data?: unkno
 /** As far down the other stack as this image is down its own, so differing slice counts still track end to end. */
 export const about: About = (ids, index, others) => {
   const places = placesOf(ids);
-  const { way } = spanAt(places, index);
-  const turned = oppositeWays(way, spanAt(placesOf(others), 0).way);
-  const from = turned ? fromOtherEnd(places, index, way) : index;
+  const mine = spanAt(places, index);
+  const turned = oppositeWays(mine, spanAt(placesOf(others), 0));
+  const from = turned ? fromOtherEnd(places, index, mine.way) : index;
   return asFarDown(from, ids.length, others.length);
 };
 

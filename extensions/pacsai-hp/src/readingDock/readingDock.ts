@@ -436,7 +436,7 @@ export const LINE_SETTLE_MS = 120;
 export const NOTHING_TO_COMPARE_LINE = 'Nothing to compare yet: the report is not open';
 /** Milestone 19, PR 2: a link asked for where there is none to end or make, where it is as asked already, and in one breath
  *  with a comparison, whose panes are not there yet to be lined up. */
-export const NOTHING_TO_LINK_LINE = 'Nothing to link: no earlier exam beside today’s images';
+export const NOTHING_TO_LINK_LINE = 'Nothing to link: no earlier scan beside today’s can roll with it';
 export const LINKED_ALREADY_LINE = 'Linked already. To line them up, hold Alt and roll one';
 export const LINKED_ABOUT_LINE = 'Linked already, at about the same level';
 export const ROLLS_ALONE_LINE = 'Not linked: each rolls alone already';

@@ -9,7 +9,7 @@ import {
   utilities as csUtils,
 } from '@cornerstonejs/core';
 import { setComparisonRoles } from '../priors/roleRegistry';
-import { cut, type Cut } from './__fixtures__/stacks';
+import { cut, images, type Cut } from './__fixtures__/stacks';
 import initPaneLinks from './initPaneLinks';
 import { BY_HAND, forgetLinks, linkedPanes, linkMarkOf, offerLinks } from './paneLink';
 import { isRolledAlone } from './rollAlone';
@@ -131,41 +131,55 @@ it('any exam but today’s and its session’s is an earlier one, chosen as the 
   expect(marks()).toEqual([null, null]);
 });
 
-it('two coronals a layout joins stay linked where the head lay turned from one scan to the other: by about', () => {
-  const [sin, cos] = [Math.sin, Math.cos].map(f => f((77 * Math.PI) / 180));
-  // a head's right-left and front-back in the scanner, straight and turned to the side; its axials and coronals
-  type Vec = [number, number, number];
-  const lying: Record<'T' | 'P', { x: Vec; y: Vec }> = {
-    T: { x: [1, 0, 0], y: [0, 1, 0] },
-    P: { x: [cos, sin, 0], y: [-sin, cos, 0] },
-  };
-  const series = (study: 'T' | 'P', plane: 'ax' | 'cor') => {
-    const { x, y } = lying[study];
-    const turned: [Vec, Vec] = plane === 'ax' ? [x, y] : [x, [0, 0, -1]];
+it('two coronals of a head that lay turned are one plane, as the exam’s own axials say; the all-in-one goes by the image', () => {
+  const lying = { T: {}, P: { turn: 77 } };
+  const series = (study: 'T' | 'P', plane: 'ax' | 'cor'): Cut => ({
+    ...scan(study),
+    series: `${study}.${plane}`,
+    plane,
+    lying: lying[study],
+  });
+  const shown = (of: Cut, uid = of.series, isAllInOne = false) => {
+    const { rowCosines, columnCosines } = images.read('imagePlaneModule', cut(of)[0]) as Record<
+      string,
+      number[]
+    >;
     return {
-      cut: { ...scan(study), series: `${study}.${plane}`, turned },
-      shown: {
-        displaySetInstanceUID: `${study}.${plane}`,
-        StudyInstanceUID: study,
-        instances: [{ ImageOrientationPatient: turned.flat() }],
-      },
+      displaySetInstanceUID: uid,
+      StudyInstanceUID: of.study,
+      isAllInOne,
+      instances: [{ ImageOrientationPatient: [...rowCosines, ...columnCosines] }],
     };
   };
-  const hang = (study: 'T' | 'P', plane: 'ax' | 'cor') => ({
-    study,
-    syncGroups: [PAGE],
-    cut: series(study, plane).cut,
-    displaySet: `${study}.${plane}`,
+  const hang = (of: Cut, displaySet = of.series, link = PAGE) => ({
+    study: of.study,
+    syncGroups: [link],
+    cut: of,
+    displaySet,
   });
-  grid = { t: hang('T', 'cor'), p: hang('P', 'cor') };
-  displaySets = [series('T', 'ax'), series('T', 'cor'), series('P', 'cor')].map(s => s.shown);
+  grid = { t: hang(series('T', 'cor')), p: hang(series('P', 'cor')) };
+  displaySets = [series('T', 'ax'), series('T', 'cor'), series('P', 'cor')].map(of => shown(of));
   // (by itself the prior's lies as a sagittal would; its axials, come later, say how the head lay)
   expect(marks()).toEqual([null, null]);
-  displaySets = [...displaySets, series('P', 'ax').shown];
-  expect(marks()).toEqual(['about-only', 'about-only']);
+  displaySets = [...displaySets, shown(series('P', 'ax'))];
+  expect(marks()).toEqual(['about', 'about']);
   // the reader puts today's axials there
-  grid.t = hang('T', 'ax');
+  grid.t = hang(series('T', 'ax'));
   expect(marks()).toEqual([null, null]);
+  // the all-in-ones: of a head bent by 54 degrees the image is still an axial; turned by 77 to the side, no plane of today's
+  const ALL = { type: 'pacsaiallinonescroll', id: 'all' };
+  const all = (of: Cut, uid: string) => {
+    displaySets = [
+      ...displaySets.filter(d => d.displaySetInstanceUID !== uid),
+      shown(of, uid, true),
+    ];
+    return hang(of, uid, ALL as never);
+  };
+  const bent = { ...series('P', 'ax'), lying: { nod: 44 } };
+  grid = { t: all({ ...series('T', 'ax'), lying: { nod: -10 } }, 'T.all'), p: all(bent, 'P.all') };
+  expect(marks()).toEqual(['about', 'about']);
+  grid = { t: all(series('T', 'cor'), 'T.all'), p: all(series('P', 'cor'), 'P.all') };
+  expect(marks()).toEqual(['about-only', 'about-only']);
   displaySets = [];
 });
 

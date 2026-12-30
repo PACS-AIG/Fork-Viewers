@@ -36,6 +36,8 @@ export interface Span {
   strays: ReadonlySet<number>;
   /** It has more than one image at a level (two echoes). */
   repeats: boolean;
+  /** All its levels lie parallel: it was cut in one go, not angled to each disc. */
+  parallel: boolean;
 }
 
 export const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -50,6 +52,15 @@ export const plus = (a: Vec3, b: Vec3, times = 1): Vec3 => [
 const LEVELS_IN_COMMON = Math.cos(Math.PI / 4);
 export const haveLevelsInCommon = (a: Vec3, b: Vec3): boolean =>
   Math.abs(dot(a, b)) >= LEVELS_IN_COMMON;
+/** Within two degrees. */
+const PARALLEL = Math.cos(Math.PI / 90);
+/** Less than ten degrees from square on, two scans lie across each other. */
+const ACROSS = Math.cos((80 * Math.PI) / 180);
+export const lieAcross = (a: Vec3, b: Vec3): boolean => Math.abs(dot(a, b)) < ACROSS;
+/** The way the pictures of one scan face, or its opposite: that which goes through the body as another's do. Within 60
+ *  degrees where they lie tells. Turned further from one exam to the other (a head to one side, then to the other), the
+ *  pictures do: a plane is shown from the same side of the body, as all 431 series of 25 cases on dev are. */
+export const facing = (a: Vec3, as: Vec3): Vec3 => (dot(a, as) <= -0.5 ? [-a[0], -a[1], -a[2]] : a);
 
 /** A stack by its images: another in the same pane has another name. */
 export const stackName = (ids: readonly string[]): string =>
@@ -162,7 +173,7 @@ export function atLevelOf(places: readonly ImagePlace[], index: number): number[
 /** Of all its steps this share must go one way for a series to go that way: one picture out of place does not turn it. */
 const ONE_WAY = 0.75;
 /** Which way through the body images go, in their order: along their own normal, from the first to the last. */
-export function wayOf(
+function wayOf(
   images: ReadonlyArray<{ normal: Vec3 | null; centre: Vec3 | null } | null>
 ): Vec3 | null {
   const normal = images[Math.floor(images.length / 2)]?.normal;
@@ -184,9 +195,21 @@ export function wayOf(
   }
   return up > down ? normal : [-normal[0], -normal[1], -normal[2]];
 }
-/** Two series numbered from opposite ends of the body. */
-export const oppositeWays = (a: Vec3 | null, b: Vec3 | null): boolean =>
-  !!a && !!b && dot(a, b) < -0.5;
+/** How a series goes through the body: the way its pictures face, and the way it runs from its first to its last. */
+export type Course = Pick<Span, 'normal' | 'way'>;
+export const courseOf = (images: Parameters<typeof wayOf>[0]): Course => ({
+  normal: images[Math.floor(images.length / 2)]?.normal ?? null,
+  way: wayOf(images),
+});
+/** Two series numbered from opposite ends of the body; of a head that lay turned as well (two 63 degrees apart on dev).
+ *  False where they lie across each other: it cannot be told. */
+export const oppositeWays = (x: Course, y: Course): boolean =>
+  !!x.normal &&
+  !!x.way &&
+  !!y.normal &&
+  !!y.way &&
+  !lieAcross(x.normal, y.normal) &&
+  dot(x.way, x.normal) * dot(y.way, facing(y.normal, x.normal)) < 0;
 /**
  * The image as far from a series' end as this one is from its beginning. Where the series shows its levels more than once,
  * it stays in its pass through the body (one echo after the other), and is the same one of its level (both in turn).
@@ -251,6 +274,8 @@ export function spanAt(places: readonly ImagePlace[], index: number): Span {
     )
   );
   const levels = at.filter((x, i) => Number.isFinite(x) && !strays.has(from + i));
+  const isAlong = (p: ImagePlace) =>
+    !!normal && !!p.normal && Math.abs(dot(p.normal, normal)) >= PARALLEL;
   const span: Span = {
     from,
     to,
@@ -262,6 +287,7 @@ export function spanAt(places: readonly ImagePlace[], index: number): Span {
     step,
     strays,
     repeats: showsAgain(levels),
+    parallel: own.every((p, i) => strays.has(from + i) || isAlong(p)),
   };
   for (let i = from; i <= to; i++) {
     kept[i] = span;
