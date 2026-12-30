@@ -513,6 +513,7 @@ describe('how the two roll together (PR 2, F110)', () => {
         return d ? { viewportId: id, ids: idsOf(d), index: index as number } : null;
       },
       isPrior: study => study === P,
+      inOnePlane: () => false,
       about: (_, to) => to.index,
       send: () => undefined,
     });
@@ -554,6 +555,7 @@ describe('how the two roll together (PR 2, F110)', () => {
       panes: () => ['t', 'p'].map(viewportId => ({ viewportId, link: 'page', anyPlane: false })),
       pane: id => panes[id],
       isPrior: study => study === P,
+      inOnePlane: () => false,
       about: () => 0,
       send: () => undefined,
     });
@@ -571,7 +573,7 @@ describe('how the two roll together (PR 2, F110)', () => {
   });
   it('says nothing of it where the images do not say where they lie: two ultrasounds', async () => {
     const us = (study: string) => {
-      const d = series(study, 1, { n: 20, modality: 'US' });
+      const d = series(study, 9, { n: 20, modality: 'US' });
       for (const i of d.instances) {
         delete (i as { ImagePositionPatient?: unknown }).ImagePositionPatient;
       }
@@ -583,6 +585,29 @@ describe('how the two roll together (PR 2, F110)', () => {
     expect([shown.state, shown.reach]).toEqual(['up', 'unknown']);
     expect(shown).not.toHaveProperty('links');
   });
+  it.each([
+    [60, 'CT', true],
+    [60, 'PT', true],
+    [86, 'CT', undefined],
+  ])(
+    'of a head that lay turned by %s degrees (%s) it says so: %s',
+    async (degrees, modality, links) => {
+      const [sin, cos] = [Math.sin, Math.cos].map(f => f((degrees * Math.PI) / 180));
+      const mine = series(A, 7, { n: 60, step: 3, description: 'HEAD AX', modality });
+      const theirs = series(P, 7, { n: 36, step: 5, description: 'HEAD AX', modality });
+      theirs.instances.forEach((i, k) =>
+        Object.assign(i, {
+          ImageOrientationPatient: [1, 0, 0, 0, cos, sin],
+          ImagePositionPatient: [0, k * 5 * sin, -k * 5 * cos],
+        })
+      );
+      all.push(mine, theirs);
+      const f = fakeViewer([mine, theirs], { 'vp-0': OPEN['vp-0'] });
+      const shown = await f.show({ finding: f.image(mine, 5) });
+      all.splice(-2);
+      expect(shown.links).toBe(links);
+    }
+  );
   it('linked by the reader before the words came, neither pane goes to the image they name', async () => {
     const f = fakeViewer(all, OPEN);
     seen(f);

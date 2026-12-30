@@ -12,11 +12,17 @@ import type { StudyLike } from '../priors/types';
 import {
   COMPARE_LINK,
   isComparedLinked,
+  couldLineUp,
   linedLevel,
   linksOffered,
   openCompared,
 } from '../sync/paneLink';
-import { fromOtherEnd, oppositeWays, wayOf, type Vec3 } from '../sync/stackPlaces';
+import {
+  courseOf as scanCourseOf,
+  fromOtherEnd,
+  oppositeWays,
+  type Vec3,
+} from '../sync/stackPlaces';
 import { getImageKernel } from '../utils/getImageKernel';
 import { getImagePlane } from '../utils/getImagePlane';
 import {
@@ -219,11 +225,6 @@ export function createComparePair(
       const at = planeOf(i);
       return at && { normal: at.normal as unknown as Vec3, centre: at.point as unknown as Vec3 };
     });
-  /** Its images say where they lie: two such series can be lined up. (An ultrasound's do not.) */
-  const saysWhere = (d: DisplaySetLike): boolean => {
-    const places = placesIn(d);
-    return places.length > 1 && !!places[Math.floor(places.length / 2)];
-  };
   const reachBetween = (a: DisplaySetLike, b: DisplaySetLike): PairShown['reach'] => {
     if (ofOtherParts(studyOf(a), studyOf(b))) {
       return 'other-part';
@@ -240,15 +241,17 @@ export function createComparePair(
   };
   /** The slice of the prior as far down it as today's is down its own, whichever end each is numbered from. */
   const levelIn = (today: DisplaySetLike, at: number, prior: DisplaySetLike): number => {
-    const [mine, theirs] = [placesIn(today), placesIn(prior)];
-    const way = wayOf(mine);
-    const from = oppositeWays(way, wayOf(theirs)) ? fromOtherEnd(mine, at, way) : at;
+    const mine = placesIn(today);
+    const course = scanCourseOf(mine);
+    const turned = oppositeWays(course, scanCourseOf(placesIn(prior)));
+    const from = turned ? fromOtherEnd(mine, at, course.way) : at;
     return asFarDown(from, rollOf(today).length, rollOf(prior).length);
   };
-  /** Where the reader has lined the two exams up: the prior's slice at today's. Null: they have not, in that plane. */
-  const linedIn = (today: DisplaySetLike, at: number, prior: DisplaySetLike) => {
+  /** The images of the two series, by the names their panes will have them by (one of many frames has one here). Null: not
+   *  every one is named yet. */
+  const stacksOf = (today: DisplaySetLike, prior: DisplaySetLike) => {
     const [own, ids] = [today, prior].map(d => instancesOf(d).map(i => String(i?.imageId ?? '')));
-    return own.every(Boolean) && ids.every(Boolean) ? linedLevel(own, at, ids) : null;
+    return own.every(Boolean) && ids.every(Boolean) ? { own, ids } : null;
   };
 
   /** The slice a pane is on its way to, else on. */
@@ -365,15 +368,21 @@ export function createComparePair(
         priors.map(d => ({ d, facts: factsOf(d, all) }))
       );
       const prior = named ?? (like as { d: Series }).d;
-      const lined = named ? null : linedIn(today.d, today.index, prior);
+      const [theirs, stacks] = [factsOf(prior, all), stacksOf(today.d, prior)];
+      // (where the reader has lined the two exams up in that plane, the prior's slice at today's)
+      const lined = named || !stacks ? null : linedLevel(stacks.own, today.index, stacks.ids);
+      // (as the panes go by it: of any kind of scan)
+      const planes = [getImagePlane(today.d, setsOf(s, ask.study)), getImagePlane(prior, all)];
+      const onePlane = !!planes[0] && planes[0] === planes[1];
+      const links = linksOffered() && !!stacks && couldLineUp(stacks.own, stacks.ids, onePlane);
       const shown: PairShown = {
         state: 'up',
         exact: !!named,
         today: today.facts,
-        prior: factsOf(prior, all),
+        prior: theirs,
         reach: reachBetween(today.d, prior),
         ...(lined ? { lined: lined.ended ? 'past' : 'at' } : {}),
-        ...(linksOffered() && [today.d, prior].every(saysWhere) ? { links: true } : {}),
+        ...(links ? { links: true } : {}),
         partial: !complete(ask.priorStudy),
       };
       const index = named

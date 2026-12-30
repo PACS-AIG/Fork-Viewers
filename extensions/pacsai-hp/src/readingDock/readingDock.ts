@@ -297,11 +297,11 @@ export interface ReadingDockDeps {
   /** Milestone 19: a comparison is over and the images are back: what waited for that may go on. */
   compareEnded?: () => void;
   /** Milestone 19, PR 2 (F110): how today's images and a prior's roll together (sync/paneLink.ts). `offer`: the panes say
-   *  so, and the reader may end it or make it. `ask` answers null where no two exams are on screen to link, and `already`
-   *  where they are as asked. */
+   *  so, and the reader may end it or make it. `ask` answers null where no two exams are on screen to link, `already`
+   *  where they are as asked, and `about` where they are and cannot be lined up. */
   paneLinks?: {
     offer: (on: boolean) => void;
-    ask: (ask: LinkAsk) => 'linked' | 'apart' | 'already' | null;
+    ask: (ask: LinkAsk) => 'linked' | 'apart' | 'already' | 'about' | null;
     now: () => 'linked' | 'apart' | null;
   };
   /** Milestone 25, PR 6 (F05): the viewer's own hotkeys as OHIF has them now (label and
@@ -436,8 +436,9 @@ export const LINE_SETTLE_MS = 120;
 export const NOTHING_TO_COMPARE_LINE = 'Nothing to compare yet: the report is not open';
 /** Milestone 19, PR 2: a link asked for where there is none to end or make, where it is as asked already, and in one breath
  *  with a comparison, whose panes are not there yet to be lined up. */
-export const NOTHING_TO_LINK_LINE = 'Nothing to link: no earlier exam beside today’s images';
+export const NOTHING_TO_LINK_LINE = 'Nothing to link: no earlier scan beside today’s can roll with it';
 export const LINKED_ALREADY_LINE = 'Linked already. To line them up, hold Alt and roll one';
+export const LINKED_ABOUT_LINE = 'Linked already, at about the same level';
 export const ROLLS_ALONE_LINE = 'Not linked: each rolls alone already';
 export const LINK_ONCE_UP_LINE = 'Each will roll alone: line them up, then say “link the images”';
 /** Milestone 19: an exam the viewer lists and the report does not. */
@@ -1783,6 +1784,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       showPlaceLine(NOTHING_TO_LINK_LINE);
     } else if (now === 'already') {
       showPlaceLine(ask === 'unlink' ? ROLLS_ALONE_LINE : LINKED_ALREADY_LINE);
+    } else if (now === 'about') {
+      showPlaceLine(LINKED_ABOUT_LINE);
     }
     notify();
     return true;

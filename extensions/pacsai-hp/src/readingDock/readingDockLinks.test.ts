@@ -3,6 +3,7 @@
  * asked by its key and by the report's words. With a fake report and fake panes; everything here is invented.
  */
 import {
+  LINKED_ABOUT_LINE,
   LINKED_ALREADY_LINE,
   NOTHING_TO_LINK_LINE,
   ROLLS_ALONE_LINE,
@@ -49,7 +50,7 @@ async function mounted({ on = true, listed = true, panes = true } = {}) {
     unmount: jest.fn(),
     commands: jest.fn(() => (listed ? [LINK] : [])),
   };
-  const state = { answer: 'linked' as 'linked' | 'apart' | null };
+  const state = { answer: 'linked' as 'linked' | 'apart' | null, canLineUp: true };
   const paneLinks = {
     offer: jest.fn(),
     now: jest.fn(() => state.answer),
@@ -59,7 +60,10 @@ async function mounted({ on = true, listed = true, panes = true } = {}) {
         const apart = ask === 'unlink' || (ask === 'toggle' && was === 'linked');
         state.answer = apart ? 'apart' : 'linked';
       }
-      return was && was === state.answer ? ('already' as const) : state.answer;
+      if (!was || was !== state.answer) {
+        return state.answer;
+      }
+      return was === 'apart' || state.canLineUp ? ('already' as const) : ('about' as const);
     }),
   };
   dock = createReadingDock({
@@ -125,10 +129,14 @@ it('the key ends it and makes it, once a press; the words say which', async () =
 });
 
 it('asked for what is so already, it says what to do instead', async () => {
-  const { options } = await mounted();
+  const { options, state } = await mounted();
   const line = () => dock!.getSnapshot().place.line;
   options.onLinkRequest('link');
   expect(line()).toBe(LINKED_ALREADY_LINE);
+  // (and does not where these two cannot be lined up)
+  state.canLineUp = false;
+  options.onLinkRequest('link');
+  expect(line()).toBe(LINKED_ABOUT_LINE);
   options.onLinkRequest('unlink');
   options.onLinkRequest('unlink');
   expect(line()).toBe(ROLLS_ALONE_LINE);

@@ -46,6 +46,7 @@ let screen: Array<{
   viewportId: string;
   link: string;
   anyPlane: boolean;
+  plane?: string;
   ids: string[];
   index: number;
 }> = [];
@@ -54,6 +55,7 @@ const show = (panes: Array<[string, string, Cut[], number?, boolean?]>) => {
     viewportId,
     link,
     anyPlane,
+    plane: cuts[0].placeless ? undefined : (cuts[0].plane ?? 'ax'),
     ids: cuts.flatMap(cut),
     index,
   }));
@@ -89,6 +91,10 @@ beforeEach(() => {
     panes: () => screen,
     pane: id => (screen.some(p => p.viewportId === id) ? pane(id) : null),
     isPrior: study => !['T', 'S1', 'S2'].includes(study),
+    inOnePlane: (...panes) => {
+      const [x, y] = panes.map(it => screen.find(p => p.viewportId === it.viewportId)?.plane);
+      return x !== undefined && x === y;
+    },
     about,
     send: alone,
   });
@@ -137,6 +143,124 @@ describe('as a page opens', () => {
     ]);
     expect(marks()).toEqual([null, null]);
     expect(roll('t', 20, 'p')).toBe(7);
+  });
+});
+
+describe('a patient who lay turned from one exam to the other', () => {
+  const COR = '@pacsai/compareCT-scroll-cor-0';
+  const turned = (link: string, x: Cut, y: Cut, at = [29, 31]) =>
+    show([
+      ['t', link, [x], at[0]],
+      ['p', link, [y], at[1]],
+    ]);
+  /** The two rolled apart, then to one place, and linked there. */
+  const linedUpAt = (t: number, p: number) => {
+    askLink('unlink');
+    alone('t', t);
+    alone('p', p);
+    expect(askLink('link')).toBe('linked');
+  };
+  const coronals = { plane: 'cor' as const, count: 40, step: 5, top: 100 };
+  it.each([
+    [
+      'a head bent back, then forward: axials 48 degrees apart',
+      PAGE,
+      { nod: -30 },
+      { nod: 18 },
+      {},
+    ],
+    ['turned to the side: coronals 77 degrees apart', COR, {}, { turn: 77 }, coronals],
+    [
+      'to one side, then to the other: coronals 110 degrees apart',
+      COR,
+      { turn: -55 },
+      { turn: 55 },
+      coronals,
+    ],
+    ['both, 34 degrees', PAGE, { nod: 12, turn: -20 }, { nod: -22, turn: 25 }, {}],
+    ['not at all in this plane: axials straight to the scanner', PAGE, {}, { turn: 40 }, {}],
+  ])('%s: lined up, each goes as far along its own slices', (_what, link, lay, lies, plane) => {
+    const [x, y] = [
+      { ...today, ...plane, lying: lay },
+      { ...prior, ...plane, lying: lies, count: 64 },
+    ];
+    turned(link, x, y);
+    expect(marks()).toEqual(['about', 'about']);
+    // today's 30th image and the prior's 31st show one place
+    linedUpAt(29, 30);
+    expect(marks()).toEqual(['here', 'here']);
+    const off = (i: number, j: number) => Math.abs((30 - j) * y.step - (29 - i) * x.step);
+    for (const i of [0, 7, 15, 34, 39]) {
+      expect(off(i, roll('t', i, 'p'))).toBeLessThanOrEqual(y.step / 2);
+    }
+    for (const j of [16, 30, 35]) {
+      expect(off(roll('p', j, 't'), j)).toBeLessThanOrEqual(x.step / 2);
+    }
+  });
+  it('so they do on another page of that plane, though its slices are cut at another angle', () => {
+    // lined up on axials straight to the scanner; then those along each head's own line, 63 degrees apart
+    turned(PAGE, today, prior);
+    linedUpAt(29, 18);
+    const [x, y] = [
+      { ...today, series: 'T.oblique', lying: { nod: 26 } },
+      { ...prior, series: 'P.oblique', lying: { nod: -37 } },
+    ];
+    // (with its pictures turned over or not)
+    for (const over of [false, true]) {
+      turned(PAGE, { ...x, over }, y);
+      const [from, to] = [roll('t', 20, 'p'), roll('t', 50, 'p')];
+      expect(marks()).toEqual(['here', 'here']);
+      expect(Math.abs((to - from) * y.step - 30 * x.step)).toBeLessThanOrEqual(y.step);
+    }
+  });
+  it('by hand and in a comparison they can be lined up as well', () => {
+    for (const link of [BY_HAND, COMPARE_LINK]) {
+      turned(link, { ...today, lying: { nod: -30 } }, { ...prior, lying: { nod: 18 } });
+      expect(marks()).toEqual(['apart', 'apart']);
+      expect(roll('t', 50, 'p')).toBe(31);
+      linedUpAt(29, 18);
+      expect(roll('t', 39, 'p')).toBe(24);
+    }
+  });
+  it('angled to each disc as well: what a layout joins goes by about alone, whatever was lined up elsewhere', () => {
+    // 48 degrees, and the prior not cut in one go
+    const angled = () => {
+      turned(PAGE, { ...today, lying: { nod: -30 } }, prior);
+      screen[1].ids = [18, 22, 26].flatMap(nod => cut({ ...prior, count: 20, lying: { nod } }));
+    };
+    turned(PAGE, { ...today, lying: { nod: -30 } }, { ...prior, lying: { nod: 18 } });
+    linedUpAt(29, 18);
+    expect(marks()).toEqual(['here', 'here']);
+    angled();
+    expect(marks()).toEqual(['about-only', 'about-only']);
+    expect([roll('t', 59, 'p'), roll('t', 0, 'p'), roll('p', 59, 't')]).toEqual([59, 0, 59]);
+    expect(linedLevel(pane('t').ids, 40, pane('p').ids)).toBeNull();
+    forgetLinks();
+    expect(askLink('link')).toBe('about');
+    goesAlone('p', 40);
+    expect(marks()).toEqual(['about-only', 'about-only']);
+    pressLink('p');
+    expect(marks()).toEqual(['apart-about', 'apart-about']);
+    expect(askLink('unlink')).toBe('already');
+    expect(roll('t', 10, 'p')).toBe(59);
+    pressLink('t');
+    expect(marks()).toEqual(['about-only', 'about-only']);
+    expect(pane('p').index).toBe(about(pane('t'), pane('p')));
+    screen.forEach(p => (p.link = BY_HAND));
+    expect(marks()).toEqual([null, null]);
+  });
+  it('across each other: no link, whatever they are called', () => {
+    for (const link of [PAGE, BY_HAND, COMPARE_LINK]) {
+      turned(link, today, { ...prior, lying: { nod: 85 } });
+      expect(marks()).toEqual([null, null]);
+      expect(roll('t', 50, 'p')).toBe(31);
+    }
+  });
+  it('not of one plane by name: no link', () => {
+    turned(PAGE, { ...today, lying: { nod: -30 } }, { ...prior, lying: { nod: 18 } });
+    screen[1].plane = 'cor';
+    expect(marks()).toEqual([null, null]);
+    expect(roll('t', 50, 'p')).toBe(31);
   });
 });
 
@@ -247,6 +371,22 @@ describe('lined up', () => {
     pressLink('t');
     expect(roll('t', 23, 'p')).toBe(22);
   });
+  it('and beside a scan cut in one go, at another angle, the same level of the patient', () => {
+    const discs = [-8, -4, 0, 12, 28].flatMap((tilt, i) =>
+      cut({ ...today, count: 5, step: 4, top: 180 - i * 45, tilt })
+    );
+    screen = [
+      { viewportId: 't', link: PAGE, anyPlane: false, ids: discs, index: 0 },
+      { viewportId: 'p', link: PAGE, anyPlane: false, ids: cut({ ...prior, tilt: 20 }), index: 3 },
+    ];
+    const level = (i: number) => 180 - Math.floor(i / 5) * 45 - (i % 5) * 4;
+    pressLink('t');
+    pressLink('t');
+    for (const i of [7, 12, 17, 22]) {
+      const off = height(prior, roll('t', i, 'p')) - (level(i) + height(prior, 3) - level(0));
+      expect(Math.abs(off)).toBeLessThanOrEqual(2.5);
+    }
+  });
   it.each(['in turn', 'one after the other'])('of two echoes, %s, the same one', how => {
     const echoes = (scan: Cut) => {
       const [first, second] = [1, 2].map(echo => cut({ ...scan, step: 4, count: 12, echo }));
@@ -279,7 +419,6 @@ describe('lined up', () => {
   it.each([
     ['numbered from the other end', { ...prior, up: true }],
     ['with its images turned over', { ...prior, over: true }],
-    ['tilted by 15 degrees', { ...prior, tilt: 15 }],
   ])('a prior %s goes the same way, as far', (_what, other: Cut) => {
     const at = (h: number) =>
       other.up ? Math.round((h - (other.top - 63 * 5)) / 5) : Math.round((other.top - h) / 5);
@@ -294,6 +433,18 @@ describe('lined up', () => {
       const j = roll('t', i, 'p');
       const got = other.up ? other.top - (63 - j) * 5 : other.top - j * 5;
       expect(Math.abs(got - want)).toBeLessThanOrEqual(2.5);
+    }
+  });
+  it('slices tilted 15 degrees in a body that lay as before are off by no more than the tilt takes: 3.5 mm in 100', () => {
+    show([
+      ['t', PAGE, [today], 29],
+      ['p', PAGE, [{ ...prior, tilt: 15 }], 18],
+    ]);
+    pressLink('t');
+    pressLink('t');
+    for (const i of [0, 15, 29, 45, 59]) {
+      const off = height(prior, roll('t', i, 'p')) - (height(today, i) + 3);
+      expect(Math.abs(off)).toBeLessThanOrEqual(2.6 + 0.036 * Math.abs(i - 29) * 3);
     }
   });
   it('a gap, and a picture out of place, are not taken for the level', () => {
@@ -346,7 +497,7 @@ describe('a scan that begins with a planning picture, across its own plane (two 
     pressLink('t');
     pressLink('t');
     alone('p', 0);
-    expect(marks()).toEqual(['about', 'about']);
+    expect(marks()).toEqual(['about-only', 'about-only']);
     expect(follow(COR, pane('p'), pane('t'), 39)).toBe(39);
     pressLink('p');
     expect(marks()).toEqual(['apart-about', 'apart-about']);
@@ -496,7 +647,7 @@ describe('the all-in-one', () => {
     expect(marks()).toEqual(['here', 'here']);
     alone('t', 60 + 180 + 3);
     goesAlone('t', pane('t').index);
-    expect(marks()).toEqual(['about', 'about']);
+    expect(marks()).toEqual(['about-only', 'about-only']);
     expect(roll('t', 59, 'p')).toBe(18);
     expect(marks()).toEqual(['here', 'here']);
   });
@@ -504,7 +655,7 @@ describe('the all-in-one', () => {
     pressLink('t');
     pressLink('t');
     expect(roll('t', 60 + 180 + 30, 'p')).toBe(about(pane('t'), pane('p')));
-    expect(marks()).toEqual(['about', 'about']);
+    expect(marks()).toEqual(['about-only', 'about-only']);
   });
 });
 
@@ -618,12 +769,12 @@ it('a page’s own link of images that do not say where they lie is ended, and i
     ['t', PAGE, [{ ...today, placeless: true }], 29],
     ['p', PAGE, [{ ...prior, placeless: true }], 30],
   ]);
-  expect(marks()).toEqual(['about', 'about']);
+  expect(marks()).toEqual(['about-only', 'about-only']);
   pressLink('t');
   expect(marks()).toEqual(['apart-about', 'apart-about']);
   expect(roll('t', 40, 'p')).toBe(30);
   pressLink('t');
-  expect(marks()).toEqual(['about', 'about']);
+  expect(marks()).toEqual(['about-only', 'about-only']);
   // the prior goes there as it is linked, not with the next roll
   expect(pane('p').index).toBe(43);
   expect(roll('t', 59, 'p')).toBe(63);

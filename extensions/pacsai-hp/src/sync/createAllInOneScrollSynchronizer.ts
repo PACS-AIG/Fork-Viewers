@@ -44,7 +44,7 @@ function vec3(x: any): number[] | undefined {
  * ∥ L-R = sagittal, ∥ A-P = coronal). cornerstone's imagePlaneModule exposes the
  * orientation as rowCosines/columnCosines (fall back to a raw imageOrientationPatient).
  */
-function planeOfImageId(imageId: string): string | undefined {
+export function planeOfImageId(imageId: string): string | undefined {
   const m = metaData.get('imagePlaneModule', imageId) as any;
   if (!m) {
     return undefined;
@@ -147,8 +147,9 @@ export const aboutInPlane: About = (srcIds, srcIdx, tgtIds) => {
   }
   // The series it has come to, gone through the way the scrolled one goes.
   const places = placesOf(tgtIds);
-  const { from, to, way } = spanAt(places, tgtIdx);
-  return oppositeWays(spanAt(placesOf(srcIds), srcIdx).way, way)
+  const theirs = spanAt(places, tgtIdx);
+  const { from, to, way } = theirs;
+  return oppositeWays(spanAt(placesOf(srcIds), srcIdx), theirs)
     ? from + fromOtherEnd(places.slice(from, to + 1), tgtIdx - from, way)
     : tgtIdx;
 };

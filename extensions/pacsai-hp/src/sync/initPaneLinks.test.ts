@@ -9,7 +9,7 @@ import {
   utilities as csUtils,
 } from '@cornerstonejs/core';
 import { setComparisonRoles } from '../priors/roleRegistry';
-import { cut, type Cut } from './__fixtures__/stacks';
+import { cut, images, type Cut } from './__fixtures__/stacks';
 import initPaneLinks from './initPaneLinks';
 import { BY_HAND, forgetLinks, linkedPanes, linkMarkOf, offerLinks } from './paneLink';
 import { isRolledAlone } from './rollAlone';
@@ -53,7 +53,11 @@ const scan = (study: string): Cut => ({
   top: 60,
 });
 const PAGE = { type: 'pacsaiscroll', id: 'page-scroll-ax-0' };
-let grid: Record<string, { study: string; syncGroups: unknown[]; index?: number }>;
+let grid: Record<
+  string,
+  { study: string; syncGroups: unknown[]; index?: number; cut?: Cut; displaySet?: string }
+>;
+let displaySets: Array<{ displaySetInstanceUID: string; StudyInstanceUID: string }> = [];
 
 beforeAll(() =>
   initPaneLinks({
@@ -64,9 +68,13 @@ beforeAll(() =>
           subscribe: () => undefined,
           getState: () => ({
             viewports: new Map(
-              Object.entries(grid).map(([viewportId, { syncGroups }]) => [
+              Object.entries(grid).map(([viewportId, { syncGroups, displaySet }]) => [
                 viewportId,
-                { viewportId, viewportOptions: { syncGroups } },
+                {
+                  viewportId,
+                  viewportOptions: { syncGroups },
+                  displaySetInstanceUIDs: displaySet ? [displaySet] : [],
+                },
               ])
             ),
           }),
@@ -74,11 +82,16 @@ beforeAll(() =>
         cornerstoneViewportService: {
           getCornerstoneViewport: (id: string) => ({
             type: 'stack',
-            getImageIds: () => cut(scan(grid[id].study)),
+            getImageIds: () => cut(grid[id].cut ?? scan(grid[id].study)),
             getCurrentImageIdIndex: () => grid[id].index ?? 7,
           }),
         },
         hangingProtocolService: { getState: () => ({ activeStudyUID: 'T' }) },
+        displaySetService: {
+          getActiveDisplaySets: () => displaySets,
+          getDisplaySetByUID: (uid: string) =>
+            displaySets.find(d => d.displaySetInstanceUID === uid),
+        },
       },
     } as never,
   })
@@ -116,6 +129,58 @@ it('any exam but today’s and its session’s is an earlier one, chosen as the 
   expect(marks()).toEqual(['apart', 'apart']);
   grid.q.study = 'S';
   expect(marks()).toEqual([null, null]);
+});
+
+it('two coronals of a head that lay turned are one plane, as the exam’s own axials say; the all-in-one goes by the image', () => {
+  const lying = { T: {}, P: { turn: 77 } };
+  const series = (study: 'T' | 'P', plane: 'ax' | 'cor'): Cut => ({
+    ...scan(study),
+    series: `${study}.${plane}`,
+    plane,
+    lying: lying[study],
+  });
+  const shown = (of: Cut, uid = of.series, isAllInOne = false) => {
+    const { rowCosines, columnCosines } = images.read('imagePlaneModule', cut(of)[0]) as Record<
+      string,
+      number[]
+    >;
+    return {
+      displaySetInstanceUID: uid,
+      StudyInstanceUID: of.study,
+      isAllInOne,
+      instances: [{ ImageOrientationPatient: [...rowCosines, ...columnCosines] }],
+    };
+  };
+  const hang = (of: Cut, displaySet = of.series, link = PAGE) => ({
+    study: of.study,
+    syncGroups: [link],
+    cut: of,
+    displaySet,
+  });
+  grid = { t: hang(series('T', 'cor')), p: hang(series('P', 'cor')) };
+  displaySets = [series('T', 'ax'), series('T', 'cor'), series('P', 'cor')].map(of => shown(of));
+  // (by itself the prior's lies as a sagittal would; its axials, come later, say how the head lay)
+  expect(marks()).toEqual([null, null]);
+  displaySets = [...displaySets, shown(series('P', 'ax'))];
+  expect(marks()).toEqual(['about', 'about']);
+  // the reader puts today's axials there
+  grid.t = hang(series('T', 'ax'));
+  expect(marks()).toEqual([null, null]);
+  // the all-in-ones: of a head bent by 54 degrees the image is still an axial; turned by 77 to the side, no plane of today's
+  const ALL = { type: 'pacsaiallinonescroll', id: 'all' };
+  const all = (of: Cut, uid: string) => {
+    displaySets = [
+      ...displaySets.filter(d => d.displaySetInstanceUID !== uid),
+      shown(of, uid, true),
+    ];
+    return hang(of, uid, ALL as never);
+  };
+  const bent = { ...series('P', 'ax'), lying: { nod: 44 } };
+  grid = { t: all({ ...series('T', 'ax'), lying: { nod: -10 } }, 'T.all'), p: all(bent, 'P.all') };
+  expect(marks()).toEqual(['about', 'about']);
+  grid = { t: all(series('T', 'cor'), 'T.all'), p: all(series('P', 'cor'), 'P.all') };
+  expect(marks()).toEqual(['about-only', 'about-only']);
+  displaySets = [];
 });
 
 it('panes that come up go to one place, once OHIF is done with them; a roll with Alt goes on from where it is going', () => {

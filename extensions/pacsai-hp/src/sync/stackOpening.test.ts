@@ -82,6 +82,7 @@ beforeEach(() => {
       })),
     pane,
     isPrior: study => study !== 'T',
+    inOnePlane: () => false,
     about: (from, to) => about(from.ids, from.index, to.ids),
     send: (viewportId, index) => {
       moved.push(viewportId);
