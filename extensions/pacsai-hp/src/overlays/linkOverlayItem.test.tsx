@@ -1,5 +1,6 @@
 /**
- * Rev 11 milestone 19, PR 2 (F110): the mark on a linked pane: what it says, and what a press and the wheel over it do.
+ * Rev 11 milestone 19, PR 2 (F110): the mark on a linked pane: what it says, and what a press and the wheel over it do;
+ * and Reset beside it.
  */
 import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -23,16 +24,20 @@ beforeEach(() => {
     panes: () => panes.map(({ viewportId }) => ({ viewportId, link: PAGE, anyPlane: false })),
     pane: id => panes.find(p => p.viewportId === id) ?? null,
     isPrior: study => study === 'P',
+    isToday: study => study === 'T',
     inOnePlane: () => true,
     about: (_, to) => to.index,
     send: () => undefined,
+    rest: () => undefined,
   });
   forgetLinks();
   offerLinks(true);
 });
 afterEach(() => act(() => offerLinks(false)));
 
-const mark = () => screen.queryByRole('button');
+const mark = () => screen.queryByRole('button', { name: /Link|Ends here/ });
+/** (None for a reader who cannot see it.) */
+const reset = () => screen.queryByRole('button', { name: 'Reset' });
 const show = (element = document.createElement('div')) => {
   render(<>{linkOverlayItem.contentF({ viewportId: 'p', element })}</>);
   return element;
@@ -65,7 +70,7 @@ it('says how to line them up only where they can be', () => {
     expect(text).toBe('≈ Linked');
     return title;
   });
-  expect(titles[0]).toMatch(/hold Alt and roll one to line it up/);
+  expect(titles[0]).toMatch(/hold Alt and roll one to line it up: they go on together from where/);
   expect(titles[1]).toBe(
     'The two roll together, at about the same level. Press to roll each alone.'
   );
@@ -78,33 +83,91 @@ it('a double-click is one press: its second lines up nothing', () => {
   expect(mark()?.textContent).toBe('Link here');
 });
 
+describe('Reset', () => {
+  it('stands beside the mark only while the two are lined up, and takes them back to “≈”', async () => {
+    show();
+    const seen = () => [mark()?.textContent, reset() !== null];
+    expect(seen()).toEqual(['≈ Linked', false]);
+    fireEvent.click(mark()!);
+    expect(seen()).toEqual(['Link here', false]);
+    fireEvent.click(mark()!);
+    expect(seen()).toEqual(['Linked', true]);
+    expect(reset()?.title).toBe(
+      'Forget where you lined them up, and roll the two together at about the same level.'
+    );
+    panes[1] = { ...panes[1], index: 19 };
+    panes[0] = { ...panes[0], index: 59 };
+    await act(async () => {
+      panesChanged();
+      await new Promise(done => setTimeout(done, 5));
+    });
+    expect(seen()).toEqual(['Ends here', true]);
+    fireEvent.click(reset()!);
+    expect(seen()).toEqual(['≈ Linked', false]);
+  });
+  it('is the pointer’s a moment longer, and does nothing then: a double-click is no press on the image', () => {
+    show();
+    fireEvent.click(mark()!);
+    fireEvent.click(mark()!);
+    const button = reset()!;
+    fireEvent.click(button, { detail: 1 });
+    expect(button.style).toMatchObject({ opacity: '0', transition: 'visibility 0s 500ms' });
+    const above = jest.fn();
+    document.body.addEventListener('dblclick', above);
+    fireEvent.click(button, { detail: 2 });
+    fireEvent.doubleClick(button);
+    document.body.removeEventListener('dblclick', above);
+    expect([mark()?.textContent, above.mock.calls.length]).toEqual(['≈ Linked', 0]);
+    // lined up again, it is there at once; the second press of a double-click on the mark is none of it
+    fireEvent.click(mark()!);
+    fireEvent.click(mark()!);
+    expect(reset()!.style).toMatchObject({ opacity: '', transition: '', visibility: '' });
+    fireEvent.click(reset()!, { detail: 2 });
+    expect(mark()?.textContent).toBe('Linked');
+  });
+});
+
 it('is not there where nothing is linked, or not offered', () => {
   act(() => offerLinks(false));
   show();
-  expect(mark()).toBeNull();
+  expect([mark(), reset()]).toEqual([null, null]);
   act(() => offerLinks(true));
   expect(mark()).not.toBeNull();
 });
 
 it('leaves the caret and the image beneath alone', () => {
   show();
-  const down = fireEvent.mouseDown(mark()!);
-  expect(down).toBe(false); // prevented: the focus stays where it is
+  fireEvent.click(mark()!);
+  fireEvent.click(mark()!);
   const above = jest.fn();
   document.body.addEventListener('dblclick', above);
-  fireEvent.doubleClick(mark()!);
+  for (const button of [mark()!, reset()!]) {
+    expect(fireEvent.mouseDown(button)).toBe(false); // prevented: the focus stays where it is
+    fireEvent.doubleClick(button);
+  }
   document.body.removeEventListener('dblclick', above);
+  expect(above).not.toHaveBeenCalled();
 });
 
 it('hands the wheel to its pane, with Alt where it is held: the pointer is still on it after a press', () => {
   const element = show();
+  fireEvent.click(mark()!);
+  fireEvent.click(mark()!);
   const turns: Array<[number, boolean]> = [];
   element.addEventListener('wheel', e => turns.push([e.deltaY, e.altKey]));
-  mark()!.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
-  mark()!.dispatchEvent(
-    new WheelEvent('wheel', { deltaY: -100, altKey: true, bubbles: true, cancelable: true })
-  );
+  for (const button of [mark()!, reset()!]) {
+    for (const [deltaY, altKey] of [
+      [100, false],
+      [-100, true],
+    ] as const) {
+      const turn = new WheelEvent('wheel', { deltaY, altKey, bubbles: true, cancelable: true });
+      button.dispatchEvent(turn);
+      expect(turn.defaultPrevented).toBe(true);
+    }
+  }
   expect(turns).toEqual([
+    [100, false],
+    [-100, true],
     [100, false],
     [-100, true],
   ]);

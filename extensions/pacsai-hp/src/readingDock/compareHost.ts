@@ -7,7 +7,7 @@ import { DicomMetadataStore } from '@ohif/core';
 import { releaseLateHold } from '../arrange/lateArrivals';
 import { setComparedPrior } from '../priors/roleRegistry';
 import { loadStudySeries, setComparedSwitch } from '../priors/selectPrior';
-import { askLink, endCompared, linksOnScreen, offerLinks } from '../sync/paneLink';
+import { askLink, endCompared, linksOnScreen, offerLinks, subscribeLinks } from '../sync/paneLink';
 import { createComparePair } from './comparePair';
 import { currentReadingDock, readingViewerServices, type ReadingCompare } from './session';
 import type { ViewerServices } from './viewerPlace';
@@ -34,5 +34,5 @@ export const readingCompare: ReadingCompare = {
   },
   // a layout that waited for the comparison (images that arrived meanwhile) may go up
   compareEnded: releaseLateHold,
-  paneLinks: { offer: offerLinks, ask: askLink, now: linksOnScreen },
+  paneLinks: { offer: offerLinks, ask: askLink, now: linksOnScreen, watch: subscribeLinks },
 };

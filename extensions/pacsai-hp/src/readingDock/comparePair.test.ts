@@ -513,9 +513,11 @@ describe('how the two roll together (PR 2, F110)', () => {
         return d ? { viewportId: id, ids: idsOf(d), index: index as number } : null;
       },
       isPrior: study => study === P,
+      isToday: study => study !== P,
       inOnePlane: () => false,
       about: (_, to) => to.index,
       send: () => undefined,
+      rest: () => undefined,
     });
   const pane = (viewportId: string, d: Series, index: number) => ({
     viewportId,
@@ -555,9 +557,11 @@ describe('how the two roll together (PR 2, F110)', () => {
       panes: () => ['t', 'p'].map(viewportId => ({ viewportId, link: 'page', anyPlane: false })),
       pane: id => panes[id],
       isPrior: study => study === P,
+      isToday: study => study !== P,
       inOnePlane: () => false,
       about: () => 0,
       send: () => undefined,
+      rest: () => undefined,
     });
     goesAlone('p', theirs);
   };

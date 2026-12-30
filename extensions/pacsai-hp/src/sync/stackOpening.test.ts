@@ -4,7 +4,15 @@
  */
 import { cut, images, type Cut } from './__fixtures__/stacks';
 import { about } from './createScrollSyncSynchronizer';
-import { BY_HAND, forgetLinks, linkMarkOf, offerLinks, pressLink, setLinkHost } from './paneLink';
+import {
+  BY_HAND,
+  forgetLinks,
+  goesAlone,
+  linkMarkOf,
+  offerLinks,
+  pressLink,
+  setLinkHost,
+} from './paneLink';
 import { placedByCode } from './placedByCode';
 import { goesAlong, paneComes, paneGoes, paneIsUp, placePanes } from './stackOpening';
 import { setMetadataReader } from './stackPlaces';
@@ -82,8 +90,10 @@ beforeEach(() => {
       })),
     pane,
     isPrior: study => study !== 'T',
+    isToday: study => study === 'T',
     inOnePlane: () => false,
     about: (from, to) => about(from.ids, from.index, to.ids),
+    rest: () => undefined,
     send: (viewportId, index) => {
       moved.push(viewportId);
       screen[viewportId].index = index;
@@ -104,6 +114,44 @@ it.each([
   hang(PAGE, { p: [scan('P', 'ax'), 0], t: [scan('T', 'ax'), 30], q: [scan('Q', 'ax'), 7] });
   expect(comes(...order)).toEqual([30, 30, 30]);
   expect(moved).not.toContain('t');
+});
+
+it('today taken out of a link of three exams: the two left go by each other now, and to one place', () => {
+  hang(PAGE, { t: [scan('T', 'ax'), 30], p: [scan('P', 'ax'), 30], q: [scan('Q', 'ax'), 30] });
+  comes('t', 'p', 'q');
+  screen.p.index = 40;
+  goesAlone('p', 40);
+  expect([at(), linkMarkOf('p'), linkMarkOf('q')]).toEqual([[30, 40, 30], 'here', 'about']);
+  expect(drop('t', scan('P', 'lung'))).toEqual([40, 40, 40]);
+  expect([linkMarkOf('p'), linkMarkOf('q')]).toEqual(['about', 'about']);
+});
+
+it('a third exam put beside two that stand as the reader left them moves neither', () => {
+  hang(PAGE, { t: [scan('T', 'ax'), 30], p: [scan('P', 'ax'), 0], q: [scan('T', 'ax'), 30] });
+  comes('t', 'p', 'q');
+  screen.p.index = 34;
+  goesAlone('p', 34);
+  moved = [];
+  expect(drop('q', scan('Q', 'ax'))).toEqual([30, 34, 30]);
+  expect(moved).toEqual(['q']);
+});
+
+it('nor where the prior stands on past today’s end, and as the third leaves again', () => {
+  hang(PAGE, {
+    t: [scan('T', 'ax'), 59],
+    p: [scan('P', 'ax', { count: 90 }), 0],
+    q: [scan('T', 'ax'), 59],
+  });
+  comes('t', 'p', 'q');
+  screen.p.index = 45;
+  goesAlone('p', 45);
+  // rolled on: today's scan has ended
+  screen.p.index = 66;
+  expect([linkMarkOf('t'), linkMarkOf('p')]).toEqual(['ended', 'here']);
+  moved = [];
+  expect(drop('q', scan('Q', 'ax')).slice(0, 2)).toEqual([59, 66]);
+  expect(drop('q', scan('T', 'ax')).slice(0, 2)).toEqual([59, 66]);
+  expect(moved).not.toContain('p');
 });
 
 it('of today beside a prior in two windows each, one made large has the reader’s place: the rest go there, each once', () => {

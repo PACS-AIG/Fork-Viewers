@@ -4,7 +4,7 @@
  * handed on without it: it rolls and coasts as any other. The pane is alone until the reader does something else, or it
  * has come to rest.
  */
-import { linkMarkOf } from './paneLink';
+import { linkMarkOf, stopRolling } from './paneLink';
 
 /** A coast begins, and goes on from image to image, well within this. */
 const REST_MS = 1000;
@@ -14,6 +14,15 @@ export function isRolledAlone(viewportId: string): boolean {
   const is = alone?.viewportId === viewportId && Date.now() < alone.until;
   alone = is ? { viewportId, until: Date.now() + REST_MS } : alone;
   return is;
+}
+
+/** The reader does something else: the pane is no longer alone. Nor does it roll on after a flick: it would take the others
+ *  along. */
+function endAlone(): void {
+  if (alone) {
+    alone = null;
+    stopRolling();
+  }
 }
 
 /** The turns handed on, not to be taken again. */
@@ -51,8 +60,11 @@ export function onPaneWheel(e: WheelEvent, viewportId: string): void {
   if (handedOn.has(e)) {
     return;
   }
-  if (!e.altKey || !linkMarkOf(viewportId)) {
-    alone = null;
+  const goesAlone = e.altKey && linkMarkOf(viewportId) !== null;
+  if (!goesAlone || alone?.viewportId !== viewportId) {
+    endAlone();
+  }
+  if (!goesAlone) {
     return;
   }
   e.preventDefault();
@@ -66,16 +78,13 @@ export function onPaneWheel(e: WheelEvent, viewportId: string): void {
 
 const onKey = (e: KeyboardEvent) => {
   if (e.key !== 'Alt') {
-    alone = null;
+    endAlone();
     return;
   }
   if (used) {
     e.preventDefault();
     used = e.type !== 'keyup';
   }
-};
-const onPress = () => {
-  alone = null;
 };
 
 /** A pane's wheel, from when it comes up. */
@@ -101,5 +110,5 @@ export function watchRollAlone(): void {
   watching = true;
   document.addEventListener('keydown', onKey, true);
   document.addEventListener('keyup', onKey, true);
-  document.addEventListener('pointerdown', onPress, true);
+  document.addEventListener('pointerdown', endAlone, true);
 }

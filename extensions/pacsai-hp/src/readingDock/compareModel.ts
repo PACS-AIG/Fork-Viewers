@@ -267,8 +267,9 @@ const STILL = 'Both stay where you have them: no image is known for this finding
 export const notYetWord = (shown: PairShown | null): string | null =>
   !shown ? 'opening' : { up: null, none: 'no images here', failed: 'not opened' }[shown.state];
 
-/** What is known of the images, in a line. `strayed`: a pane shows another exam than it was opened with. */
-export function placeLine(shown: PairShown | null, strayed = false): string {
+/** What is known of the images, in a line. `strayed`: a pane shows another exam than it was opened with; `linkHere`: where
+ *  the two can be linked, their marks say "Link here" now (not once they are linked, nor with one of them made large). */
+export function placeLine(shown: PairShown | null, strayed = false, linkHere = true): string {
   if (!shown) {
     return 'Opening that exam…';
   }
@@ -304,9 +305,10 @@ export function placeLine(shown: PairShown | null, strayed = false): string {
       : '';
   // (a single picture has no level, and nothing to roll)
   const rolls = prior.images > 1 || (!!shown.still && today.images > 1);
+  const next = !shown.links ? ROLL_IT : linkHere ? ROLL_AND_LINK : '';
   const opened = shown.lined
     ? LINED[shown.lined]
-    : `${REACHES[shown.reach]} ${shown.links ? ROLL_AND_LINK : ROLL_IT}`;
+    : [REACHES[shown.reach], next].filter(Boolean).join(' ');
   const level = !rolls ? '' : shown.still ? STILL : opened;
   return [kind, level].filter(Boolean).join(' ');
 }

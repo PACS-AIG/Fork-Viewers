@@ -131,6 +131,9 @@ async function mounted({ report = true, links = false } = {}) {
     /** A tool in use; whether the pair went over a pair's own panes. */
     busy: false,
     over: [] as boolean[],
+    /** How the two panes roll, and what the dock hears that by. */
+    link: 'linked' as 'linked' | 'apart' | null,
+    linkChanged: () => undefined as void,
   };
   const viewerPlace = {
     capture: jest.fn(() => ({ grid: at.grid })),
@@ -163,7 +166,11 @@ async function mounted({ report = true, links = false } = {}) {
   };
   const paneLinks = {
     offer: jest.fn(),
-    now: () => 'linked' as const,
+    now: () => at.link,
+    watch: (told: () => void) => {
+      at.linkChanged = told;
+      return () => undefined;
+    },
     ask: jest.fn((ask: string) => (ask === 'link' ? ('linked' as const) : ('apart' as const))),
   };
   const comparedPrior = jest.fn();
@@ -241,6 +248,35 @@ describe('a finding compared', () => {
     await flush();
     f.options.onLinkRequest('link');
     expect(f.paneLinks.ask).toHaveBeenLastCalledWith('link');
+  });
+  it('says to press “Link here” only while there is one: the panes’ marks change that, and no more', async () => {
+    const f = await mounted({ links: true });
+    f.at.answer = { ...UP, links: true };
+    const now = (link: 'linked' | 'apart' | null) => {
+      f.at.link = link;
+      f.at.linkChanged();
+      return said();
+    };
+    f.at.link = 'apart';
+    await f.compare(asked('c1'));
+    expect(said()).toContain('at about the same level. Roll the prior to line it up, then press');
+    // the reader has scrolled the prior's words to the sentence
+    const column = document.querySelector('[data-pacsai-compare-prior]') as HTMLElement;
+    column.scrollTop = 140;
+    // (null: one of the two made large, there is no mark)
+    for (const link of ['linked', null] as const) {
+      expect(now(link)).toContain('Opened at about the same level.');
+      expect(said()).not.toMatch(/Roll the prior|Link here/);
+      expect(now('apart')).toContain('then press Link here.');
+    }
+    const place = document.querySelector('[data-pacsai-compare-place]') as HTMLElement;
+    expect(place.title).toBe(place.textContent);
+    expect(document.querySelector('[data-pacsai-compare-prior]')).toBe(column);
+    expect(column.scrollTop).toBe(140);
+    press('return');
+    await flush();
+    now('linked');
+    expect(stripEl().style.display).toBe('none');
   });
   it('shows both reports’ words at once, under the images, and the pair as soon as it is up', async () => {
     const f = await mounted();

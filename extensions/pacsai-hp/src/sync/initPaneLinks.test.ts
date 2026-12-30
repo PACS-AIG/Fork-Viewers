@@ -8,12 +8,14 @@ import {
   getEnabledElementByViewportId,
   utilities as csUtils,
 } from '@cornerstonejs/core';
+import { stopCoasts } from '../momentum/initMomentumScroll';
 import { setComparisonRoles } from '../priors/roleRegistry';
 import { cut, images, type Cut } from './__fixtures__/stacks';
 import initPaneLinks from './initPaneLinks';
-import { BY_HAND, forgetLinks, linkedPanes, linkMarkOf, offerLinks } from './paneLink';
+import { BY_HAND, forgetLinks, linkedPanes, linkMarkOf, offerLinks, resetLink } from './paneLink';
 import { isRolledAlone } from './rollAlone';
 
+jest.mock('../momentum/initMomentumScroll', () => ({ stopCoasts: jest.fn() }));
 jest.mock(
   '@cornerstonejs/core',
   () => ({
@@ -240,5 +242,13 @@ it('panes that come up go to one place, once OHIF is done with them; a roll with
   isUp('p');
   jest.runAllTimers();
   expect(grid.p.index).toBe(15);
+
+  // Reset: the prior goes to today's level by about, and nothing coasts on
+  expect(stopCoasts).not.toHaveBeenCalled();
+  resetLink('t');
+  expect(marks()).toEqual(['about', 'about']);
+  const to = { imageIndex: 10, debounceLoading: true };
+  expect((csUtils.jumpToSlice as jest.Mock).mock.calls).toEqual([[elements.p, to]]);
+  expect(stopCoasts).toHaveBeenCalledTimes(1);
   jest.useRealTimers();
 });

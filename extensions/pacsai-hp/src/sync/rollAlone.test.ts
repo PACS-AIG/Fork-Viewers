@@ -16,12 +16,16 @@ const scan = (study: string): Cut => ({
 });
 const pane = document.createElement('div');
 const canvas = document.createElement('canvas');
+const other = document.createElement('div');
+/** What still rolls on after a flick, ended. */
+const rest = jest.fn();
 const turns: Array<{ deltaY: number; altKey: boolean; on: EventTarget | null }> = [];
 
 beforeAll(() => {
   pane.append(canvas);
-  document.body.append(pane);
+  document.body.append(pane, other);
   listenToPane(pane, () => 'T');
+  listenToPane(other, () => 'P');
   // (as cornerstone and the coast listen: on the pane, not first)
   pane.addEventListener('wheel', e =>
     turns.push({ deltaY: e.deltaY, altKey: e.altKey, on: e.target })
@@ -31,14 +35,17 @@ beforeAll(() => {
 });
 beforeEach(() => {
   turns.length = 0;
+  rest.mockClear();
   setMetadataReader(images.read);
   setLinkHost({
     panes: () => ['T', 'P'].map(viewportId => ({ viewportId, link: 'page', anyPlane: false })),
     pane: id => ({ viewportId: id, ids: cut(scan(id)), index: 0 }),
     isPrior: () => false,
+    isToday: study => study === 'T',
     inOnePlane: () => false,
     about: (_, to) => to.index,
     send: () => undefined,
+    rest,
   });
   forgetLinks();
   offerLinks(true);
@@ -64,18 +71,31 @@ it('the turn goes on without Alt, once, and the pane is alone', () => {
 });
 
 it('until the reader does anything else: a turn without Alt, a press, another key; not Alt itself', () => {
+  const alt = { altKey: true, deltaY: 100, bubbles: true, cancelable: true };
   const others: Array<() => unknown> = [
     () => turn(false),
     () => document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })),
     () => key('keydown', 'ArrowDown'),
+    () => other.dispatchEvent(new WheelEvent('wheel', alt)),
   ];
-  others.forEach(other => {
+  others.forEach((does, i) => {
+    turn(true);
     turn(true);
     key('keydown', 'Alt');
     key('keyup', 'Alt');
     expect(isRolledAlone('T')).toBe(true);
-    other();
+    // a flick coasts on, alone, until then; and no further: it would take the others along
+    expect(rest).toHaveBeenCalledTimes(i);
+    does();
     expect(isRolledAlone('T')).toBe(false);
+    expect(rest).toHaveBeenCalledTimes(i + 1);
+    // (the pane rolled last is alone now: done with that, and nothing more to end)
+    key('keydown', 'Escape');
+    rest.mockClear();
+    key('keydown', 'Escape');
+    turn(false);
+    expect(rest).not.toHaveBeenCalled();
+    others.slice(0, i + 1).forEach(() => rest());
   });
 });
 

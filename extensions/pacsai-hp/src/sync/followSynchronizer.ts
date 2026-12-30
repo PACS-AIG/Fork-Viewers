@@ -78,6 +78,8 @@ function isSentTo(pane: Pane, stack: StackLike, index: number, stood: readonly n
 /** `once`: a single move, not one of a roll. Its image is asked for at once: a pane that opens is often resized a moment
  *  later, and put back on the image it is on. */
 function send(pane: Pane, stack: StackLike, index: number, once = false): void {
+  // (the image the reader last moved it to is no longer waited for: it may never come now, or it is this one)
+  moved.delete(pane.viewportId);
   const target = stack.getTargetImageIdIndex?.() ?? pane.index;
   if (pane.index === index && target === index) {
     return;
@@ -161,7 +163,8 @@ export function sawImage(viewportId: string): void {
     const others = panes.filter(pane => pane.viewportId !== viewportId);
     for (const it of others.length < panes.length ? others : []) {
       const target = isMovedSince(it, me) ? null : stackOf(it.viewportId);
-      const index = target && goesAlong(name, me, it) ? besideOf(name, me, it, anyPlane) : null;
+      const index =
+        target && goesAlong(name, me, it, anyPlane) ? besideOf(name, me, it, anyPlane) : null;
       if (target && index !== null) {
         send(it, target, index);
       }

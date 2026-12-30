@@ -14,7 +14,8 @@ import { eventTarget, Enums, getEnabledElement, utilities as csUtils } from '@co
  *    debounceLoading), so the scroll synchronizers treat it as a user scroll — the
  *    synced pane follows and the (non-consuming) echo guards apply.
  *  - Any new input kills the coast instantly: a wheel tick, any pointerdown on the
- *    element, or the element being disabled.
+ *    element, or the element being disabled; `stopCoasts` ends every pane's (two linked
+ *    exams reset, or one rolled by itself and then left: ../sync/paneLink, rollAlone).
  *  - Stack viewports only (the coast bails unless the viewport has stack index
  *    getters); reaching either end of the stack stops it.
  *
@@ -34,6 +35,11 @@ const MIN_FLICK_EVENTS = 3; // fewer detents than this is a scroll, not a flick
 const MIN_VELOCITY = 6; // slices/sec needed to start coasting
 const DECAY_PER_FRAME = 0.93; // exponential decay at 60fps
 const STOP_VELOCITY = 1.5; // slices/sec → stop
+
+/** What ends each pane's coast; one about to begin, too. */
+const rests = new Set<() => void>();
+/** No pane rolls on by itself. */
+export const stopCoasts = (): void => rests.forEach(rest => rest());
 
 function initMomentumScroll(): void {
   if (typeof window === 'undefined') {
@@ -159,6 +165,11 @@ function initMomentumScroll(): void {
     };
 
     const onPointerDown = () => stopCoast('pointer input');
+    const rest = () => {
+      stopCoast('ended from elsewhere');
+      detents = [];
+    };
+    rests.add(rest);
 
     element.addEventListener('wheel', onWheel, { passive: true });
     element.addEventListener('pointerdown', onPointerDown, true);
@@ -169,6 +180,7 @@ function initMomentumScroll(): void {
       }
       stopCoast('element disabled');
       clearTimeout(idleTimer);
+      rests.delete(rest);
       element.removeEventListener('wheel', onWheel);
       element.removeEventListener('pointerdown', onPointerDown, true);
       attached.delete(element);

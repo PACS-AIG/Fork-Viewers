@@ -137,7 +137,7 @@ import {
 import type { HeldView, OpenedImage, ViewerImage, ViewerPlace } from './viewerPlace';
 import { COMPARE_PANES, readCompared, type Compared, type PairShown } from './compareModel';
 import type { ComparePair } from './comparePair';
-import type { LinkAsk } from '../sync/paneLink';
+import type { LinkAnswer, LinkAsk } from '../sync/paneLink';
 import { COMPARE_STRIP_PX, createCompareStrip } from './compareStrip';
 export { IMAGES_BOTTOM_VAR } from './readingStrip';
 
@@ -298,11 +298,13 @@ export interface ReadingDockDeps {
   compareEnded?: () => void;
   /** Milestone 19, PR 2 (F110): how today's images and a prior's roll together (sync/paneLink.ts). `offer`: the panes say
    *  so, and the reader may end it or make it. `ask` answers null where no two exams are on screen to link, `already`
-   *  where they are as asked, and `about` where they are and cannot be lined up. */
+   *  where they are as asked, `lined` where they are from where the reader lined them up, and `about` where they cannot
+   *  be. `watch`: told as any of it changes; ends with what it returns. */
   paneLinks?: {
     offer: (on: boolean) => void;
-    ask: (ask: LinkAsk) => 'linked' | 'apart' | 'already' | 'about' | null;
+    ask: (ask: LinkAsk) => LinkAnswer | null;
     now: () => 'linked' | 'apart' | null;
+    watch: (listener: () => void) => () => void;
   };
   /** Milestone 25, PR 6 (F05): the viewer's own hotkeys as OHIF has them now (label and
    *  keys), told to the island for the report's sign-key clash refusal. */
@@ -438,6 +440,8 @@ export const NOTHING_TO_COMPARE_LINE = 'Nothing to compare yet: the report is no
  *  with a comparison, whose panes are not there yet to be lined up. */
 export const NOTHING_TO_LINK_LINE = 'Nothing to link: no earlier scan beside today’s can roll with it';
 export const LINKED_ALREADY_LINE = 'Linked already. To line them up, hold Alt and roll one';
+export const LINED_ALREADY_LINE =
+  'Linked already, where you lined them up. Press Reset to undo that';
 export const LINKED_ABOUT_LINE = 'Linked already, at about the same level';
 export const ROLLS_ALONE_LINE = 'Not linked: each rolls alone already';
 export const LINK_ONCE_UP_LINE = 'Each will roll alone: line them up, then say “link the images”';
@@ -554,6 +558,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   let comparing: Comparing | null = null;
   let toldCompare: string | null = null;
   let toldStrayed = false;
+  let toldLinkHere = false;
   const overCompares = new Set<string>();
   let returningPair = false;
   const compareCounts = { asks: 0, returns: 0 };
@@ -993,6 +998,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
         ask: compared.ask,
         shown: compared.shown,
         strayed: toldStrayed,
+        linkHere: toldLinkHere,
         // (at another finding, the key compares that one)
         key: dockKeys.compare[0] && !strip?.compare ? keyWords(dockKeys.compare[0]) : null,
       }
@@ -1593,11 +1599,14 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   const pairStrayed = (): boolean =>
     comparing?.shown?.state === 'up' &&
     deps.comparePair?.strayed([comparing.study, comparing.ask.prior.studyInstanceUid]) === true;
+  /** Whether its panes' marks say "Link here". */
+  const canLinkHere = (): boolean => linksOn && deps.paneLinks?.now() === 'apart';
   /** Tells the report and the series list which comparison is on screen, when that changed. */
   function followCompare(): void {
     const on = compareUp() ? comparing : null;
     const id = on?.ask.id ?? null;
     toldStrayed = !!on && pairStrayed();
+    toldLinkHere = !!on && canLinkHere();
     if (id === toldCompare) {
       return;
     }
@@ -1784,6 +1793,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       showPlaceLine(NOTHING_TO_LINK_LINE);
     } else if (now === 'already') {
       showPlaceLine(ask === 'unlink' ? ROLLS_ALONE_LINE : LINKED_ALREADY_LINE);
+    } else if (now === 'lined') {
+      showPlaceLine(LINED_ALREADY_LINE);
     } else if (now === 'about') {
       showPlaceLine(LINKED_ABOUT_LINE);
     }
@@ -2712,6 +2723,12 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   if (channel) {
     win.addEventListener('message', onMessage);
   }
+  // (what the strip says to do next goes by the panes' marks)
+  const unwatchLinks = deps.paneLinks?.watch(() => {
+    if (!gone && comparing && compareUp() && canLinkHere() !== toldLinkHere) {
+      apply();
+    }
+  });
 
   // ---- the route ------------------------------------------------------------------------
   const enter = (studyInstanceUid: string | null, launch?: IslandLaunch) => {
@@ -2809,6 +2826,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     win.removeEventListener('focus', onFront);
     doc.removeEventListener('visibilitychange', onFront);
     win.removeEventListener('message', onMessage);
+    unwatchLinks?.();
     leaveScreen();
     const h = handle;
     handle = null;
