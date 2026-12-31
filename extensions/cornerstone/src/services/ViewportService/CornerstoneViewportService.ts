@@ -29,6 +29,12 @@ import {
 } from '../../types/Presentation';
 
 import JumpPresets from '../../utils/JumpPresets';
+import { openingProperties } from '../../utils/presentations/openingProperties';
+import {
+  takeWindowAlong,
+  type GridViewportLike,
+  type PlaceLike,
+} from '../../utils/presentations/takeWindowAlong';
 import { ViewportProperties } from '@cornerstonejs/core/types';
 import { useLutPresentationStore } from '../../stores/useLutPresentationStore';
 import { usePositionPresentationStore } from '../../stores/usePositionPresentationStore';
@@ -333,6 +339,15 @@ class CornerstoneViewportService extends PubSubService implements IViewportServi
         }))
       );
     }
+  }
+
+  /**
+   * pacsai (milestone 19, PR 3): the window a series has in this viewport of the grid goes with it to another place of a
+   * layout. To be called once the presentation is stored, before the layout changes.
+   */
+  public takeWindowAlong(viewport: GridViewportLike, place: PlaceLike): void {
+    const properties = this.getCornerstoneViewport(viewport.viewportId)?.getProperties?.();
+    takeWindowAlong(viewport, place, properties?.voiRange);
   }
 
   /**
@@ -679,20 +694,10 @@ class CornerstoneViewportService extends PubSubService implements IViewportServi
 
     const { rotation, flipHorizontal, displayArea } = viewportInfo.getViewportOptions();
 
-    const properties = { ...presentations.lutPresentation?.properties };
-    if (!presentations.lutPresentation?.properties) {
-      const { voi, voiInverted, colormap } = displaySetOptions[0];
-      if (voi && (voi.windowWidth || voi.windowCenter)) {
-        const { lower, upper } = csUtils.windowLevel.toLowHighRange(
-          voi.windowWidth,
-          voi.windowCenter
-        );
-        properties.voiRange = { lower, upper };
-      }
-
-      properties.invert = voiInverted ?? properties.invert;
-      properties.colormap = colormap ?? properties.colormap;
-    }
+    const properties = openingProperties(
+      presentations.lutPresentation?.properties as Record<string, unknown> | undefined,
+      displaySetOptions[0]
+    );
 
     // Register the hanging-protocol-ASSIGNED presentation (voi/invert/colormap
     // from displaySetOptions — e.g. the Lung pane of a multi-window stage) as the

@@ -783,11 +783,8 @@ export function buildCompareProtocol(cfg: CompareConfig): Types.HangingProtocol.
               id: `current-${mw.selector}`,
               options: {
                 voi: pane.voi,
-                // Stable per-pane LUT-presentation key: the presentation id
-                // serializes options VALUE-BLIND (`voi=[object Object]`), so
-                // without this the panes would collide and only be told apart
-                // by an order-based index. With it, a manual W/L on the Bone
-                // pane is remembered for the Bone pane specifically.
+                // Stable per-pane LUT-presentation key: a manual W/L on the Bone
+                // pane is remembered for the Bone pane of this page specifically.
                 id: `multiwl-${i}-${paneIndex}`,
               },
             },

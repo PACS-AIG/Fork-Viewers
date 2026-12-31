@@ -94,7 +94,10 @@ const getLutPresentationId = (
     if (ds.options.id) {
       return ds.options.id;
     }
-    const arr = Object.entries(ds.options).map(([key, val]) => `${key}=${val}`);
+    // (pacsai, milestone 19, PR 3: with what a window is. Without it a series' lung page and its soft tissue page had one
+    // name, `voi=[object Object]`, and the second came up at the window of the first.)
+    const said = val => (val && typeof val === 'object' ? JSON.stringify(val) : val);
+    const arr = Object.entries(ds.options).map(([key, val]) => `${key}=${said(val)}`);
     if (!arr.length) {
       return DEFAULT_STR;
     }
