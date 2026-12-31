@@ -613,7 +613,7 @@ describe('lined up', () => {
       expect(at()).toEqual([42, 45]);
     });
     it('a place put back by code, with no key or press, is no such roll', () => {
-      placedByCode('p', 12);
+      placedByCode('p', panes.p.ids[12]);
       roll('p', 12);
       expect([at(), linkMarkOf('t'), linkMarkOf('p')]).toEqual([[29, 12], 'about', 'about']);
     });

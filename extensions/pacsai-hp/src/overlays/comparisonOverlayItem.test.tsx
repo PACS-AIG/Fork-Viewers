@@ -116,6 +116,28 @@ it('a double-click is one press: its second goes to nobody, and half a second la
   document.body.removeEventListener('dblclick', heard);
 });
 
+it('the second press of a double-click makes no other pane the active one', () => {
+  show();
+  const down = jest.fn();
+  document.body.addEventListener('pointerdown', down);
+  // (a pointer going down does not say that it is the second time)
+  const at = (clientX: number, clientY: number) =>
+    fireEvent(
+      document.body,
+      new MouseEvent('pointerdown', { bubbles: true, cancelable: true, clientX, clientY })
+    );
+  fireEvent.click(button() as HTMLElement, { detail: 1, clientX: 300, clientY: 80 });
+  at(302, 79);
+  expect(down).not.toHaveBeenCalled();
+  // the reader is elsewhere already
+  at(420, 300);
+  expect(down).toHaveBeenCalledTimes(1);
+  jest.advanceTimersByTime(600);
+  at(300, 80);
+  expect(down).toHaveBeenCalledTimes(2);
+  document.body.removeEventListener('pointerdown', down);
+});
+
 it('hands the wheel to its pane, and shows nothing without one', () => {
   const element = show();
   const rolled = jest.fn();

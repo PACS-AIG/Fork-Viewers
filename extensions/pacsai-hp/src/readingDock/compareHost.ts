@@ -4,10 +4,10 @@
  * (session.ts setReadingCompare), which loads without it.
  */
 import { DicomMetadataStore } from '@ohif/core';
-import { askComparison, offerComparison } from '../arrange/comparison';
+import { askComparison, comparisonEnded, offerComparison } from '../arrange/comparison';
 import { releaseLateHold } from '../arrange/lateArrivals';
 import { setComparedPrior } from '../priors/roleRegistry';
-import { loadStudySeries, setComparedSwitch } from '../priors/selectPrior';
+import { loadStudySeries, setComparedSwitch, setComparisonEnded } from '../priors/selectPrior';
 import { askLink, endCompared, linksOnScreen, offerLinks, subscribeLinks } from '../sync/paneLink';
 import { createComparePair } from './comparePair';
 import { offerSeriesSearch } from './seriesSearch';
@@ -16,6 +16,7 @@ import type { ViewerServices } from './viewerPlace';
 
 // Another prior picked on a pane of the comparison is that comparison's.
 setComparedSwitch(study => currentReadingDock()?.comparePrior(study) === true);
+setComparisonEnded(comparisonEnded);
 
 export const readingCompare: ReadingCompare = {
   comparePair: createComparePair(

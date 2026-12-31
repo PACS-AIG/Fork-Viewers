@@ -126,11 +126,14 @@ export const stop = (event: React.SyntheticEvent) => {
 };
 
 /** A double-click is one press: its second would undo the first, or line up what the reader has not. */
-export const onPress = (press: (viewportId: string) => void, viewportId: string) => {
+export const onPress = (
+  press: (viewportId: string, event: React.MouseEvent) => void,
+  viewportId: string
+) => {
   return (event: React.MouseEvent) => {
     stop(event);
     if (event.detail < 2) {
-      press(viewportId);
+      press(viewportId, event);
     }
   };
 };

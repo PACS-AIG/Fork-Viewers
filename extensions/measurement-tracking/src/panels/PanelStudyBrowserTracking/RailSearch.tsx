@@ -22,12 +22,12 @@ export function RailSearch({
   const box = useRef<HTMLInputElement>(null);
   const cameFrom = useRef<HTMLElement | null>(null);
   const leave = () => {
+    const from = cameFrom.current;
     onQuery('');
     box.current?.blur();
-    if (cameFrom.current?.isConnected) {
-      giveBack(cameFrom.current);
+    if (from?.isConnected) {
+      giveBack(from);
     }
-    cameFrom.current = null;
   };
   return (
     <div
@@ -50,9 +50,14 @@ export function RailSearch({
           const from = event.relatedTarget as HTMLElement | null;
           cameFrom.current = from === document.body ? null : from;
         }}
+        onBlur={() => {
+          // (the reader has gone on elsewhere: the cross, pressed later, takes no focus from there)
+          cameFrom.current = null;
+        }}
         onChange={event => onQuery(event.target.value)}
         onKeyDown={event => {
-          if (event.key !== 'Enter' && event.key !== 'Escape') {
+          // (an input method's own Enter and Escape are of the letters it is putting together)
+          if (event.nativeEvent.isComposing || !['Enter', 'Escape'].includes(event.key)) {
             return;
           }
           event.preventDefault();

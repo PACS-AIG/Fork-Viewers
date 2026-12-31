@@ -20,12 +20,15 @@ export const COMPARISON_OVERLAY_ITEM_ID = 'pacsai-comparison';
 
 /** How long a double-click takes at most. */
 const DOUBLE_CLICK_MS = 500;
-const PRESSES = ['mousedown', 'mouseup', 'click', 'dblclick'] as const;
-/** A double-click is one press. By its second another page is up, and another pane under the pointer: it would be made
- *  large, or the prior be back. */
-function secondPressIsNobodys(): void {
+const PRESSES = ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick'] as const;
+/** A double-click is one press. By its second another page is up, and another pane under the pointer: it would be the
+ *  active one, or made large, or the prior be back. (A pointer going down does not say that it is the second time: by
+ *  where it does.) */
+function secondPressIsNobodys(first: { clientX: number; clientY: number }): void {
+  const isThere = (event: MouseEvent) =>
+    Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY) < 8;
   const drop = (event: MouseEvent) => {
-    if (event.detail >= 2) {
+    if (event.type === 'pointerdown' ? isThere(event) : event.detail >= 2) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -36,8 +39,8 @@ function secondPressIsNobodys(): void {
     DOUBLE_CLICK_MS
   );
 }
-const press = onPress.bind(null, (viewportId: string) => {
-  secondPressIsNobodys();
+const press = onPress.bind(null, (viewportId: string, event: React.MouseEvent) => {
+  secondPressIsNobodys(event);
   pressComparison(viewportId);
 });
 

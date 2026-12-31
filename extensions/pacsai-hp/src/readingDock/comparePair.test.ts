@@ -392,6 +392,63 @@ describe('the two panes', () => {
   });
 });
 
+describe('the series of a prior that is as one of today’s, for a page of the two (PR 3)', () => {
+  const likeOf = (sets: Series[], today: Series, studies = [P]) => {
+    const v = fakeViewer(sets, { v: { ds: today.displaySetInstanceUID, index: 0 } });
+    const pair = createComparePair(() => v.services as never, window, {
+      load: async () => true,
+      loaded: () => true,
+    });
+    return pair.likeOf(today.displaySetInstanceUID, studies);
+  };
+  const film = (study: string, n: number, view: string, exam = 'XR CHEST 2 VIEWS') => {
+    const d = series(study, n, { n: 1, modality: 'CR', placeless: true, exam });
+    d.instances.forEach(i => Object.assign(i, view ? { ViewPosition: view } : {}));
+    return d;
+  };
+
+  it('of its plane and kind, the nearest in thickness', () => {
+    const today = series(A, 1, { n: 40 });
+    const [cor, lung, thin, like] = [
+      series(P, 1, { n: 40, orientation: CORONAL }),
+      series(P, 2, { n: 40, kernel: 'B70f' }),
+      series(P, 3, { n: 200, step: 1 }),
+      series(P, 4, { n: 30, step: 4 }),
+    ];
+    expect(likeOf([today, cor, lung, thin, like], today)).toBe(like.displaySetInstanceUID);
+    expect(likeOf([today, cor, lung], today)).toBeNull();
+    expect(likeOf([today, thin], today, [])).toBeNull();
+  });
+
+  it('a film’s own view; where the views are not named, the one with its place among them', () => {
+    const named = [film(A, 1, 'PA'), film(A, 2, 'LL'), film(P, 1, 'LL'), film(P, 2, 'PA')];
+    expect(likeOf(named, named[1])).toBe(named[2].displaySetInstanceUID);
+    const bare = [film(A, 1, ''), film(A, 2, ''), film(P, 1, ''), film(P, 2, '')];
+    expect(bare.slice(0, 2).map(d => likeOf(bare, d))).toEqual(
+      bare.slice(2).map(d => d.displaySetInstanceUID)
+    );
+    expect(likeOf(bare.slice(0, 3), bare[1])).toBe(bare[2].displaySetInstanceUID);
+  });
+
+  it('one whose view is not named may be it; one that is named otherwise is not', () => {
+    const films = [film(A, 1, 'PA'), film(A, 2, 'LL'), film(P, 1, 'PA'), film(P, 2, '')];
+    expect(likeOf(films, films[1])).toBe(films[3].displaySetInstanceUID);
+  });
+
+  it('never of the other side, nor of another part of the body, nor of another modality', () => {
+    const plain = series(A, 1, { n: 40 });
+    const mr = series(P, 1, { n: 40, modality: 'MR', exam: 'MR ABDOMEN' });
+    expect(likeOf([plain, mr], plain)).toBeNull();
+    const today = series(A, 1, { n: 40, side: 'L' });
+    expect(likeOf([today, series(P, 1, { n: 40, side: 'R' })], today)).toBeNull();
+    const chest = series(P, 1, { n: 40, exam: 'CT CHEST' });
+    const abdomen = series(A, 1, { n: 40, exam: 'CT ABDOMEN' });
+    expect(likeOf([abdomen, chest], abdomen)).toBeNull();
+    // and nothing for one the viewer does not have
+    expect(likeOf([abdomen], { ...abdomen, displaySetInstanceUID: 'gone' } as Series)).toBeNull();
+  });
+});
+
 describe('what is said of them', () => {
   it('another part of the body, by the exams’ own names', async () => {
     const chest = series(P, 1, { n: 60, exam: 'CT CHEST' });

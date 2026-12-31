@@ -66,6 +66,14 @@ it('with none left, or no words, Enter leaves it all as it is', () => {
   expect(onOpenFirst).toHaveBeenCalledTimes(1);
 });
 
+it('an input method’s own Enter and Escape are not the box’s', () => {
+  type('骨');
+  fireEvent.keyDown(box(), { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(box(), { key: 'Escape', isComposing: true });
+  expect(onOpenFirst).not.toHaveBeenCalled();
+  expect([box().value, document.activeElement]).toEqual(['骨', box()]);
+});
+
 it('Escape, and the cross, have the whole list again', () => {
   type('bone');
   fireEvent.keyDown(box(), { key: 'Escape' });
@@ -75,6 +83,15 @@ it('Escape, and the cross, have the whole list again', () => {
   fireEvent.click(screen.getByLabelText('Show all series'));
   expect([box().value, document.activeElement]).toEqual(['', before()]);
   expect(onOpenFirst).not.toHaveBeenCalled();
+});
+
+it('the cross pressed once the reader has gone on elsewhere takes no focus from there', () => {
+  type('bone');
+  act(() => box().blur());
+  fireEvent.click(screen.getByLabelText('Show all series'));
+  expect(box().value).toBe('');
+  expect(giveBack).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(document.body);
 });
 
 it('other keys are the box\u2019s; come to from the images, there is nothing to give the focus back to', () => {

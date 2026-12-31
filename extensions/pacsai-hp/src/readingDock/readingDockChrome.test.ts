@@ -6,7 +6,7 @@ import type { IslandLoadResult } from './islandLoader';
 import { createReadingDock, type ReadingDock } from './readingDock';
 
 const A = '1.2.3';
-type State = 'on' | 'ended' | null;
+type State = 'on' | 'away' | 'ended' | null;
 type Options = { onComparison?: (ask: unknown) => State };
 let dock: ReadingDock | null = null;
 const flush = async () => {
@@ -105,4 +105,15 @@ it('asked for what is so already, or cannot be, it says so', async () => {
   state.now = null;
   options.onComparison?.('end');
   expect(line()).toMatch(/^No page of the prior/);
+});
+
+it('where it cannot be had again now, the viewer has said why: no line of its own', async () => {
+  const { options, state, chrome } = await mounted();
+  chrome.comparison.mockImplementation(() => state.now);
+  for (const now of ['ended', 'away'] as const) {
+    state.now = now;
+    expect(options.onComparison?.('again')).toBe(now);
+  }
+  expect(options.onComparison?.('end')).toBe('away');
+  expect(line()).toBeNull();
 });

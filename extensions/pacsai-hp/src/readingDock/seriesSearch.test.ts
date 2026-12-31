@@ -46,6 +46,9 @@ it.each([
   ['cor', [1, 13]],
   ['lung', [12]],
   ['5mm', [12]],
+  ['5 mm', [12]],
+  ['axial 5  mm', [12]],
+  ['5 cor', []],
   ['5.0mm axial', [12]],
   // a number: the series', from its first figure, or one its description has
   ['1', [1, 12, 13]],
@@ -56,6 +59,8 @@ it.each([
   ['1.25', [13]],
   ['sr', [21]],
   ['rücken', [13]],
+  // (a letter of its own, no gap between words)
+  ['ü', []],
   ['zebra', []],
   ['t2 zebra', []],
 ])('“%s”', (words, numbers) => {

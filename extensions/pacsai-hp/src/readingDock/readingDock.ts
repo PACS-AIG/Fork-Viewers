@@ -1826,12 +1826,16 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
       return null;
     }
     const was = deps.chrome.comparison('now');
-    const is = ask === 'now' ? was : deps.chrome.comparison(ask);
-    if (ask !== 'now' && is === was) {
+    if (ask === 'now') {
+      return was;
+    }
+    // (it is so already, or there is none; where it cannot be had again now, the viewer says why)
+    const isSo = was === (ask === 'end' ? 'ended' : 'on');
+    if (was === null || isSo) {
       showPlaceLine(COMPARISON_LINES[was ?? 'none']);
       notify();
     }
-    return is;
+    return deps.chrome.comparison(ask);
   };
   /** F05: the viewer's own hotkeys, so the report refuses a sign key one of them has. */
   function tellViewerKeys(): void {
@@ -2821,7 +2825,6 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     followCompare();
     compareStrip.render(null);
     linksOn = false;
-    chromeOn = false;
     deps.paneLinks?.offer(false);
     deps.chrome?.offer(false);
     gridWatch?.disconnect();

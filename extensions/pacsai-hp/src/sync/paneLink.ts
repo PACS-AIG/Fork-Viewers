@@ -652,7 +652,7 @@ export function bringBeside(
   back: boolean
 ): void {
   const [there, here] = [host?.pane(stays), host?.pane(goes)];
-  if (!host || !there || !here || isPlacedByCode(goes, here.index)) {
+  if (!host || !there || !here || isPlacedByCode(goes, here.ids[here.index])) {
     return;
   }
   const { about } = host;

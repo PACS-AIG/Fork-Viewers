@@ -285,6 +285,8 @@ let readingCompare: ReadingCompare = {};
 export function setReadingCompare(parts: ReadingCompare): void {
   readingCompare = parts;
 }
+/** PR 3: the pair's finder, for a page of the two that no layout has (arrange/comparison.ts). */
+export const readingComparePair = () => readingCompare.comparePair ?? null;
 /** The images' place over the services the mode handed in. */
 const placeHere = () =>
   createViewerPlace(() => viewerServices, window, {

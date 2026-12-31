@@ -28,9 +28,11 @@ type SeriesLike = {
 /** A list as long as this has the box: about what a reader's screen shows of it at once. */
 export const LONG_LIST = 8;
 
+/** A thickness is one word, "3 mm" as "3mm". */
 const wordsIn = (text: unknown): string[] =>
   String(text ?? '')
     .toLowerCase()
+    .replace(/(\d) +(?=mm\b)/g, '$1')
     .split(/[^\p{L}\p{N}.]+/u)
     .map(word => word.replace(/^\.+|\.+$/g, ''))
     .filter(Boolean);

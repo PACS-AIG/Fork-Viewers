@@ -36,6 +36,17 @@ import rehangForMode from '../allinone/rehang';
 const DEBUG = true;
 const log = (...args: unknown[]) => DEBUG && console.log('[pacsai-hp]', ...args);
 
+/** Milestone 19, PR 3: how many times the reader has ended the comparison, and whether it is so now (arrange/comparison.ts;
+ *  compareHost.ts hands it in). */
+interface Ended {
+  times: () => number;
+  isSo: () => boolean;
+}
+let ended: Ended | null = null;
+export function setComparisonEnded(next: Ended | null): void {
+  ended = next;
+}
+
 // A switch involves an await + a poll; ignore clicks that arrive mid-flight
 // rather than racing two re-hangs against each other.
 let switching = false;
@@ -76,6 +87,11 @@ export async function selectPrior({
   if (!dataSource) {
     return;
   }
+
+  // Milestone 19, PR 3: the reader may end the comparison before the prior picked has come. It is the case's all the
+  // same, and comes up with Compare; until then the pages stay as they are, and nothing is said of its having no pane.
+  const before = ended?.times();
+  const isEndedSince = () => ended?.times() !== before && ended?.isSo() === true;
 
   switching = true;
   // The case this pick is for. Once it is not, the pick is dropped: its
@@ -122,7 +138,9 @@ export async function selectPrior({
       // Build/refresh the chosen prior's all-in-one composite before matching, so
       // the all-in-one stage has something to hang beside the current study's.
       syncAllInOneDisplaySets({ servicesManager, extensionManager });
-      rehangForMode(servicesManager);
+      if (!isEndedSince()) {
+        rehangForMode(servicesManager);
+      }
     };
 
     /**
@@ -136,7 +154,7 @@ export async function selectPrior({
     const warnIfNotHung = () => {
       const { viewportGridService } = servicesManager?.services ?? {};
       // Superseded by a later switch, or the case changed — not ours to judge.
-      if (!stillTheCase() || !getPriorUIDs().includes(studyInstanceUID)) {
+      if (!stillTheCase() || !getPriorUIDs().includes(studyInstanceUID) || isEndedSince()) {
         return;
       }
       const viewports = viewportGridService?.getState?.()?.viewports;

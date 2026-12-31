@@ -186,6 +186,14 @@ export const asLikeAsCanBe = (today: SeriesFacts, f: SeriesFacts): boolean =>
     .slice(0, -1)
     .every(v => v < 0.01);
 
+/** Whether one stands beside the other as a page of the two exams has them: of one modality, not of the two sides, and in
+ *  one plane and of one kind as far as both say. */
+export const isAlike = (today: SeriesFacts, f: SeriesFacts): boolean =>
+  today.modality === f.modality &&
+  !otherSide(today, f) &&
+  (today.plane === f.plane || !today.plane || !f.plane) &&
+  (today.kind === f.kind || !today.kind || !f.kind);
+
 /** The one of these most like today's: of its modality and side, in its plane, of its kind, as thick, the fullest. */
 export function likest<S extends { facts: SeriesFacts }>(
   today: SeriesFacts,
