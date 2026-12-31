@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import PropTypes from 'prop-types';
@@ -11,11 +11,24 @@ import { useTrackedMeasurements } from '../../getContextModule';
 import { Separator } from '@ohif/ui-next';
 import { MoreDropdownMenu, PanelStudyBrowserHeader } from '@ohif/extension-default';
 import { defaultActionIcons } from './constants';
+import { RailSearch } from './RailSearch';
 const { formatDate, createStudyBrowserTabs } = utils;
 
 /** pacsai (Rev 11 milestone 6, approach C, phase 1 PR 4): radcopilot's series rail,
  *  the same browser in one narrow column; ui-next draws the 'rail' preset. */
 const RAIL_VIEW_PRESETS = [{ id: 'rail', iconName: 'ThumbnailView', selected: true }];
+
+/** pacsai (milestone 19, PR 3): the rail's search (the customization `studyBrowser.seriesSearch`, set by the mode). */
+interface RailSeriesSearch {
+  subscribe: (listener: () => void) => () => void;
+  isOffered: () => boolean;
+  /** Whether a list this long has the box. */
+  isFor: (listed: number) => boolean;
+  find: <T extends { displaySetInstanceUID: string }>(query: string, listed: readonly T[]) => T[];
+  /** The focus back to what had it before the box. */
+  giveBack: (to: HTMLElement) => void;
+}
+const neverTold = () => () => {};
 
 const thumbnailNoImageModalities = [
   'SR',
@@ -388,8 +401,69 @@ export default function PanelStudyBrowserTracking({
 
   const tabs = createStudyBrowserTabs(StudyInstanceUIDs, studyDisplayList, displaySets);
 
+  // ~~ pacsai (milestone 19, PR 3): the rail's search
+  const seriesSearch = isRail
+    ? (customizationService.getCustomization('studyBrowser.seriesSearch') as unknown as
+        | RailSeriesSearch
+        | undefined)
+    : undefined;
+  const isSearchOffered = useSyncExternalStore(
+    seriesSearch?.subscribe ?? neverTold,
+    () => seriesSearch?.isOffered() === true
+  );
+  const [query, setQuery] = useState('');
+  /** The studies whose row the reader has pressed shut since the last letter, of those the search opened. */
+  const [shutInSearch, setShutInSearch] = useState<string[]>([]);
+  const isSearching = isSearchOffered && query.trim() !== '';
+  const listed = (tabs.find(tab => tab.name === activeTabName)?.studies ?? [])
+    .filter(({ studyInstanceUid }) => expandedStudyInstanceUIDs.includes(studyInstanceUid))
+    .reduce((n, study) => n + study.displaySets.length, 0);
+  const hasSearch = isSearchOffered && (query !== '' || seriesSearch.isFor(listed));
+  const shownTabs = isSearching
+    ? tabs.map(tab => ({
+        ...tab,
+        studies: tab.studies.map(study => {
+          const found = seriesSearch.find(query, study.displaySets);
+          const note = study.displaySets.length && !found.length ? 'No match' : undefined;
+          return { ...study, displaySets: found, note };
+        }),
+      }))
+    : tabs;
+  /** While searching: those that have what is looked for are open too, and as they were again after. */
+  const openedBySearch = isSearching
+    ? (shownTabs.find(tab => tab.name === activeTabName)?.studies ?? [])
+        .filter(study => study.displaySets.length)
+        .map(study => study.studyInstanceUid)
+    : [];
+  const openStudies = isSearching
+    ? [...new Set([...expandedStudyInstanceUIDs, ...openedBySearch])].filter(
+        uid => !shutInSearch.includes(uid)
+      )
+    : expandedStudyInstanceUIDs;
+  const onQuery = (words: string) => {
+    setQuery(words);
+    setShutInSearch([]);
+  };
+  /** As a double-click on the first series left does; and the whole list, back again, has it in view. */
+  const openFirst = (): boolean => {
+    const first = document
+      .querySelector('[data-cy="studyBrowser-panel"] [data-rail-tile]')
+      ?.closest('[id^="thumbnail-"]');
+    first?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    setJumpToDisplaySet(first ? first.id.slice('thumbnail-'.length) : null);
+    return !!first;
+  };
+
   // TODO: Should not fire this on "close"
   function _handleStudyClick(StudyInstanceUID) {
+    if (openedBySearch.includes(StudyInstanceUID)) {
+      setShutInSearch(shut =>
+        shut.includes(StudyInstanceUID)
+          ? shut.filter(uid => uid !== StudyInstanceUID)
+          : [...shut, StudyInstanceUID]
+      );
+      return;
+    }
     const shouldCollapseStudy = expandedStudyInstanceUIDs.includes(StudyInstanceUID);
     const updatedExpandedStudyInstanceUIDs = shouldCollapseStudy
       ? [...expandedStudyInstanceUIDs.filter(stdyUid => stdyUid !== StudyInstanceUID)]
@@ -408,6 +482,10 @@ export default function PanelStudyBrowserTracking({
       // Get element by displaySetInstanceUID
       const displaySetInstanceUID = jumpToDisplaySet;
       const element = document.getElementById(`thumbnail-${displaySetInstanceUID}`);
+      if (!element && isSearching) {
+        // pacsai: a series the search leaves out is not gone to later, once the search is over
+        setJumpToDisplaySet(null);
+      }
 
       if (element) {
         // Scroll ONLY the panel's own scroll container, never the document.
@@ -532,11 +610,19 @@ export default function PanelStudyBrowserTracking({
         </>
       )}
 
+      {hasSearch && (
+        <RailSearch
+          query={query}
+          onQuery={onQuery}
+          onOpenFirst={openFirst}
+          giveBack={seriesSearch.giveBack}
+        />
+      )}
       <StudyBrowser
-        tabs={tabs}
+        tabs={shownTabs}
         servicesManager={servicesManager}
         activeTabName={activeTabName}
-        expandedStudyInstanceUIDs={expandedStudyInstanceUIDs}
+        expandedStudyInstanceUIDs={openStudies}
         studyRoleResolver={customizationService.getCustomization('studyBrowser.studyRoleResolver')}
         onClickStudy={_handleStudyClick}
         onClickTab={clickedTabName => {

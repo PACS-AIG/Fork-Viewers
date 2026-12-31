@@ -137,6 +137,7 @@ import {
 import type { HeldView, OpenedImage, ViewerImage, ViewerPlace } from './viewerPlace';
 import { COMPARE_PANES, readCompared, type Compared, type PairShown } from './compareModel';
 import type { ComparePair } from './comparePair';
+import type { ComparisonAsk, ComparisonState } from '../arrange/comparison';
 import type { LinkAnswer, LinkAsk } from '../sync/paneLink';
 import { COMPARE_STRIP_PX, createCompareStrip } from './compareStrip';
 export { IMAGES_BOTTOM_VAR } from './readingStrip';
@@ -306,6 +307,13 @@ export interface ReadingDockDeps {
     now: () => 'linked' | 'apart' | null;
     watch: (listener: () => void) => () => void;
   };
+  /** Milestone 19, PR 3: the viewer's small controls (End compare on the prior's pane, the series list's search): shown
+   *  while `offer`ed. */
+  chrome?: {
+    offer: (on: boolean) => void;
+    /** The comparison the case's pages open with (arrange/comparison.ts): how it is, and ended, or on again. */
+    comparison: (ask: ComparisonAsk) => ComparisonState;
+  };
   /** Milestone 25, PR 6 (F05): the viewer's own hotkeys as OHIF has them now (label and
    *  keys), told to the island for the report's sign-key clash refusal. */
   viewerHotkeys?: () => ReadonlyArray<{ label: string; keys: readonly string[] }>;
@@ -436,6 +444,12 @@ export const LINE_SETTLE_MS = 120;
 
 /** Milestone 19: Compare asked for before the report can say what of. */
 export const NOTHING_TO_COMPARE_LINE = 'Nothing to compare yet: the report is not open';
+/** Milestone 19, PR 3: the pages' comparison asked to end, or to be on again, from the command search, where it cannot. */
+const COMPARISON_LINES: Readonly<Record<'on' | 'ended' | 'none', string>> = {
+  on: 'The prior stands beside today’s already',
+  ended: 'The prior is off the pages already. Press Compare to have it back',
+  none: 'No page of the prior beside today’s is on screen',
+};
 /** Milestone 19, PR 2: a link asked for where there is none to end or make, where it is as asked already, and in one breath
  *  with a comparison, whose panes are not there yet to be lined up. */
 export const NOTHING_TO_LINK_LINE = 'Nothing to link: no earlier scan beside today’s can roll with it';
@@ -544,6 +558,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
   let linesOn = false;
   // Milestone 19, PR 2 (F110): whether the app offers linked scrolling (its switch, at the load), and the asks here.
   let linksOn = false;
+  let chromeOn = false;
   let linkAsks = 0;
   let toldLine: string | null = null;
   let lineTimer: ReturnType<Window['setTimeout']> | null = null;
@@ -1248,6 +1263,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     linesOn = result.ok === true && result.measurementUse === true;
     linksOn = result.ok === true && result.linkedScroll === true && !!deps.paneLinks;
     deps.paneLinks?.offer(linksOn);
+    chromeOn = result.ok === true && result.viewerChrome === true && !!deps.chrome;
+    deps.chrome?.offer(chromeOn);
     if (result.ok === false) {
       phase = 'failed';
       failure = result.failure;
@@ -1286,6 +1303,8 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
           : {}),
         // PR 2 (F110): "link the images" and "unlink the images".
         ...(linksOn ? { onLinkRequest: (ask: unknown) => askLinks(ask, true) } : {}),
+        // PR 3: "end compare" and "compare again", of the pages' own.
+        ...(chromeOn ? { onComparison: askComparison } : {}),
         // F72: only a window the worklist opened can offer the next case.
         ...(channel ? { onOpenCase: openCase, onBackToWorklist: backToWorklist } : {}),
       });
@@ -1800,6 +1819,23 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     }
     notify();
     return true;
+  };
+  /** Milestone 19, PR 3: the comparison the case's pages open with, by its words. */
+  const askComparison = (ask: unknown): ComparisonState => {
+    if (gone || !chromeOn || !deps.chrome || (ask !== 'now' && ask !== 'end' && ask !== 'again')) {
+      return null;
+    }
+    const was = deps.chrome.comparison('now');
+    if (ask === 'now') {
+      return was;
+    }
+    // (it is so already, or there is none; where it cannot be had again now, the viewer says why)
+    const isSo = was === (ask === 'end' ? 'ended' : 'on');
+    if (was === null || isSo) {
+      showPlaceLine(COMPARISON_LINES[was ?? 'none']);
+      notify();
+    }
+    return deps.chrome.comparison(ask);
   };
   /** F05: the viewer's own hotkeys, so the report refuses a sign key one of them has. */
   function tellViewerKeys(): void {
@@ -2790,6 +2826,7 @@ export function createReadingDock(deps: ReadingDockDeps): ReadingDock {
     compareStrip.render(null);
     linksOn = false;
     deps.paneLinks?.offer(false);
+    deps.chrome?.offer(false);
     gridWatch?.disconnect();
     root.style.removeProperty(IMAGES_BOTTOM_VAR);
     publishParked('visible');

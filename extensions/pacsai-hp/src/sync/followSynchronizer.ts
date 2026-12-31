@@ -127,7 +127,7 @@ export function sendPane(viewportId: string, index: number, opens = false): void
 /** Whether the image a pane shows is a roll of the reader's: not where it was sent, nor where it has just been put back
  *  (Return, Back: every pane has its own image already). */
 const isRoll = (pane: Pane, stack: StackLike): boolean =>
-  !wasSent(pane, stack) && !isPlacedByCode(pane.viewportId, pane.index);
+  !wasSent(pane, stack) && !isPlacedByCode(pane.viewportId, pane.ids[pane.index]);
 /** When each pane was moved last, as a turn, and to which image: by the reader or by a jump, not as it went along. */
 const moved = new Map<string, { turn: number; to: number }>();
 /** The image each told of last. */
@@ -182,7 +182,7 @@ export function sawScroll(viewportId: string): void {
   const target = stack.getTargetImageIdIndex?.() ?? pane.index;
   moved.set(viewportId, { turn: ++turn, to: target });
   const alone = isRolledAlone(viewportId) && linkMarkOf(viewportId) !== null;
-  if (alone && !isPlacedByCode(viewportId, target)) {
+  if (alone && !isPlacedByCode(viewportId, pane.ids[target])) {
     isSentTo(pane, stack, target, [pane.index]);
     goesAlone(viewportId, target);
   } else if (!isOnItsWay(pane, stack)) {

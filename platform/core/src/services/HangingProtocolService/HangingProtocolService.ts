@@ -980,6 +980,44 @@ export default class HangingProtocolService extends PubSubService {
     });
   }
 
+  /**
+   * pacsai (Rev 11 milestone 19, 31 Dec 2026): what each of the active protocol's stages would show, were it run now over
+   * these studies and display sets (without them, over those of the last run): of each viewport the display set it finds,
+   * with the stage's options for it; null for a stage that would not be enabled. Asked before a run, so that the case is
+   * hung once, on the stage that is wanted. Nothing of the one hung now changes.
+   */
+  public shownByStage({ studies = this.studies, displaySets = this.displaySets } = {}): Array<
+    HangingProtocol.DisplaySetInfo[] | null
+  > {
+    const hungNow = [this.displaySetMatchDetails, this.studies, this.displaySets] as const;
+    [this.displaySetMatchDetails, this.studies, this.displaySets] = [
+      new Map(),
+      studies,
+      displaySets,
+    ];
+    try {
+      return (this.protocol?.stages ?? []).map(stage => {
+        const { matchedViewports, viewportMatchDetails } = this._matchAllViewports(
+          stage,
+          {},
+          new Map()
+        );
+        const { passive, enabled } = stage.stageActivation ?? {};
+        if (
+          !this.matchActivation(matchedViewports, passive, 0) ||
+          !this.matchActivation(matchedViewports, enabled, 1)
+        ) {
+          return null;
+        }
+        return [...viewportMatchDetails.values()].flatMap(({ displaySetsInfo }) =>
+          displaySetsInfo.filter(info => !!info.displaySetInstanceUID)
+        );
+      });
+    } finally {
+      [this.displaySetMatchDetails, this.studies, this.displaySets] = hungNow;
+    }
+  }
+
   private _findStageIndex(options = null as HangingProtocol.SetProtocolOptions): number | void {
     const stageId = options?.stageId;
     const protocol = this.protocol;

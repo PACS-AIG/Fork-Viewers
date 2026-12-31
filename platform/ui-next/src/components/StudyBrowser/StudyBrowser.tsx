@@ -34,7 +34,7 @@ const StudyBrowser = ({
       ? viewPresets.filter(preset => preset.selected)[0]?.id
       : 'thumbnails';
     return tabData?.studies?.map(
-      ({ studyInstanceUid, date, description, numInstances, modalities, displaySets }) => {
+      ({ studyInstanceUid, date, description, numInstances, modalities, displaySets, note }) => {
         const isExpanded = expandedStudyInstanceUIDs.includes(studyInstanceUid);
         const studyRole = studyRoleResolver ? studyRoleResolver(studyInstanceUid) : undefined;
         return (
@@ -45,6 +45,7 @@ const StudyBrowser = ({
               numInstances={numInstances}
               isExpanded={isExpanded}
               displaySets={displaySets}
+              note={note}
               modalities={modalities}
               isActive={isExpanded}
               studyRole={studyRole}

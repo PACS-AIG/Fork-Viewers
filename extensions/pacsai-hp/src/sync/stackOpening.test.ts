@@ -249,7 +249,7 @@ it('two that are at one place stay as they are, and so does one just put back by
   expect(comes('t', 'p')).toEqual([29, 44]);
   goes('t', 'p');
   screen.p.index = 12;
-  placedByCode('p', 12);
+  placedByCode('p', screen.p.ids[12]);
   expect(comes('t', 'p')).toEqual([29, 12]);
   goes('t', 'p');
   screen.p.index = 13;

@@ -9,16 +9,21 @@
  *
  * Only that image in that viewport, for a short while: any other the reader scrolls to is
  * synced as before. Module state, because the synchronizers are made again at a re-hang.
+ *
+ * Milestone 19, PR 3 (31 Dec 2026): by the image's own name, not its number in the stack. The next page often
+ * has another series in the same viewport, and the reader's roll to the image of that number was taken for this.
  */
 const PLACED_MS = 3000;
 
-const placed = new Map<string, { index: number; until: number }>();
+const placed = new Map<string, { imageId: string; until: number }>();
 
-export function placedByCode(viewportId: string, imageIndex: number): void {
-  placed.set(viewportId, { index: imageIndex, until: Date.now() + PLACED_MS });
+export function placedByCode(viewportId: string, imageId: string | undefined): void {
+  if (imageId) {
+    placed.set(viewportId, { imageId, until: Date.now() + PLACED_MS });
+  }
 }
 
-export function isPlacedByCode(viewportId: string, imageIndex: number): boolean {
+export function isPlacedByCode(viewportId: string, imageId: string | undefined): boolean {
   const at = placed.get(viewportId);
-  return !!at && at.index === imageIndex && Date.now() < at.until;
+  return !!at && at.imageId === imageId && Date.now() < at.until;
 }

@@ -590,7 +590,7 @@ export function createViewerPlace(
       if (view.reference && cs.setViewReference) {
         // Milestone 16: this pane's own image, not a scroll the panes' sync should follow.
         if (view.imageIndex !== null) {
-          placedByCode(viewportId, view.imageIndex);
+          placedByCode(viewportId, cs.getImageIds?.()[view.imageIndex]);
         }
         cs.setViewReference(view.reference);
       }

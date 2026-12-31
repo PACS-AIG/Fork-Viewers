@@ -28,6 +28,7 @@ import { getImagePlane } from '../utils/getImagePlane';
 import {
   asFarDown,
   asLikeAsCanBe,
+  isAlike,
   COMPARE_PANES,
   likest,
   otherSide,
@@ -83,6 +84,10 @@ export interface ComparePair {
   /** The prior's pane to the image its record names, the words having come after the pictures: not once the
    *  reader has rolled it. Null: left as it is. */
   toNamed: (image: ViewerImage) => PairShown | null;
+  /** PR 3 (arrange/comparison.ts): of the series of these exams here, the one that is alike (isAlike), of the same part of
+   *  the body, to stand beside this one of today's; of two as near, the one that has its place among them (a second
+   *  view). Null: none. */
+  likeOf: (series: string, studies: readonly string[]) => string | null;
 }
 
 /** The studies of the archive, as this asks for them (priors/selectPrior.ts, OHIF's store). */
@@ -580,5 +585,29 @@ export function createComparePair(
     return last.shown;
   };
 
-  return { show, onScreen, strayed, toNamed };
+  const likeOf: ComparePair['likeOf'] = (series, of) => {
+    const s = services();
+    const today = s?.displaySetService.getDisplaySetByUID(series)?.StudyInstanceUID;
+    if (!s || !today) {
+      return null;
+    }
+    const inStudy = (study: string) => {
+      const all = setsOf(s, study);
+      return seriesOf(s, study).map(d => ({ d, facts: factsOf(d, all) }));
+    };
+    const mine = inStudy(today);
+    const me = mine.find(({ d }) => d.displaySetInstanceUID === series);
+    if (!me) {
+      return null;
+    }
+    const isAsMe = ({ facts }: (typeof mine)[number]) => isAlike(me.facts, facts);
+    const nth = mine.filter(isAsMe).indexOf(me);
+    const like = of
+      .flatMap(inStudy)
+      .filter(it => isAsMe(it) && reachBetween(me.d, it.d) !== 'other-part');
+    const found = likest(me.facts, [...like.slice(nth, nth + 1), ...like]);
+    return found?.d.displaySetInstanceUID ?? null;
+  };
+
+  return { show, onScreen, strayed, toNamed, likeOf };
 }

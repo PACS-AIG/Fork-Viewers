@@ -47,6 +47,7 @@ import selectPrior, {
   loadStudySeries,
   requestPriorSwitch,
   setComparedSwitch,
+  setComparisonEnded,
 } from './selectPrior';
 import { endCase } from './pinCase';
 
@@ -140,6 +141,66 @@ describe('selectPrior: a pick on the case', () => {
     expect(viewer.run).toHaveBeenCalledTimes(1);
     expect(viewer.run.mock.calls[0][0].activeStudy).toBe(mockStudies[A]);
     expect(viewer.hide).toHaveBeenCalledWith(LOADING);
+  });
+});
+
+describe('selectPrior: a pick whose comparison is ended before it has come (milestone 19, PR 3)', () => {
+  const ended = { is: false, times: 0 };
+  const end = () => Object.assign(ended, { is: true, times: ended.times + 1 });
+  beforeEach(() => {
+    Object.assign(ended, { is: false, times: 0 });
+    setComparisonEnded({ times: () => ended.times, isSo: () => ended.is });
+  });
+  afterEach(() => setComparisonEnded(null));
+
+  it('it is the case’s prior, the pages stay as they are, and nothing is said of its having no pane', async () => {
+    const viewer = fakeViewer();
+    const came = deferred<void>();
+    mockCreateDisplaySets.mockImplementation(() => came.promise);
+    const pick = viewer.pick();
+    end();
+    came.resolve();
+    await pick;
+    expect(getPriorUIDs()).toEqual([P2]);
+    expect(viewer.run).not.toHaveBeenCalled();
+    expect(viewer.hide).toHaveBeenCalledWith(LOADING);
+    viewer.state.shown = [`ds-${A}`];
+    jest.advanceTimersByTime(5000);
+    expect(viewer.show).toHaveBeenCalledTimes(1);
+    // and the switcher takes the next one
+    ended.is = false;
+    mockCreateDisplaySets.mockResolvedValue(undefined);
+    await viewer.pick(P1, P2);
+    expect(viewer.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('nor where its images are still being read', async () => {
+    const viewer = fakeViewer({ pickedMatchable: false });
+    await viewer.pick();
+    expect(viewer.run).toHaveBeenCalledTimes(1);
+    end();
+    Object.assign(viewer.picked, { unsupported: false, numImageFrames: 40 });
+    jest.advanceTimersByTime(5000);
+    expect(viewer.run).toHaveBeenCalledTimes(1);
+    expect(viewer.hide).toHaveBeenCalledWith(LOADING);
+  });
+
+  it('picked with the priors off already (one dragged in), or compared again since, it goes as ever', async () => {
+    const viewer = fakeViewer();
+    end();
+    const pick = viewer.pick();
+    // (its pane is no prior's any more once another is the case's)
+    ended.is = true;
+    await pick;
+    expect(viewer.run).toHaveBeenCalledTimes(1);
+    const came = deferred<void>();
+    mockCreateDisplaySets.mockImplementation(() => came.promise);
+    const next = viewer.pick(P1, P2);
+    end();
+    ended.is = false;
+    came.resolve();
+    await next;
+    expect(viewer.run).toHaveBeenCalledTimes(2);
   });
 });
 

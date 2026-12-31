@@ -5,6 +5,8 @@
  * Arrange preview is open), runs on Update layout; a case or a session study
  * starts clear; outside the reading window nothing is held.
  */
+import { previewBrowsingMode } from '../allinone/browsingMode';
+import { clearComparisonRoles, setComparisonRoles } from '../priors/roleRegistry';
 import {
   classifyInteraction,
   holdOrRun,
@@ -374,4 +376,22 @@ describe('the latch listens on the page (the reading window only)', () => {
     updateLayout();
     expect(heard).toHaveBeenCalledTimes(2);
   });
+});
+
+it('milestone 19: a prior the layouts leave out brings the reader nothing as its series come', () => {
+  const ds = (uid: string, study: string) => ({
+    displaySetInstanceUID: uid,
+    StudyInstanceUID: study,
+    numImageFrames: 20,
+  });
+  const [today, late, more] = [ds('t1', 'T'), ds('p2', 'P'), ds('t2', 'T')];
+  setComparisonRoles({ priors: ['P'], siblings: [] });
+  previewBrowsingMode('current');
+  noteHung([today, ds('p1', 'P')]);
+  expect(newImagesSinceHang([today, ds('p1', 'P'), late])).toBe(false);
+  expect(newImagesSinceHang([today, late, more])).toBe(true);
+  // compared, it is what the pages show
+  previewBrowsingMode('append');
+  expect(newImagesSinceHang([today, late])).toBe(true);
+  clearComparisonRoles();
 });

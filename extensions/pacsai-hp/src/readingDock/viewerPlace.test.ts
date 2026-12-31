@@ -53,6 +53,7 @@ function fakeViewer(initial: View) {
     },
     getCurrentImageIdIndex: () => view.idx,
     getCurrentImageId: () => 'img',
+    getImageIds: () => Array.from({ length: 200 }, (_, i) => `image:${i}`),
     render: () => undefined,
   };
   const grid = {
@@ -140,10 +141,11 @@ describe('F58: putting the held view back (zoom and pan, milestone 7)', () => {
   it("an image put back is told to the scroll syncs as not the reader's", async () => {
     const f = fakeViewer(HELD);
     jest.advanceTimersByTime(5000); // past what the tests above put back
-    expect(isPlacedByCode('vp-0', HELD.idx)).toBe(false);
+    const image = (at: number) => `image:${at}`;
+    expect(isPlacedByCode('vp-0', image(HELD.idx))).toBe(false);
     await restoreWith(f, 0, () => undefined);
-    expect(isPlacedByCode('vp-0', HELD.idx)).toBe(true);
-    expect(isPlacedByCode('vp-0', HELD.idx + 1)).toBe(false);
+    expect(isPlacedByCode('vp-0', image(HELD.idx))).toBe(true);
+    expect(isPlacedByCode('vp-0', image(HELD.idx + 1))).toBe(false);
   });
 
   it('the later check leaves a reader who scrolled since alone', async () => {

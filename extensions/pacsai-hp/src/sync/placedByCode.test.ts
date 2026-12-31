@@ -66,7 +66,7 @@ describe.each([
 
   it("the prior put back leaves today's pane where it was put", () => {
     const at = panes(id);
-    placedByCode(prior.viewportId, 1);
+    placedByCode(prior.viewportId, `${prior.viewportId}:1`);
     const sync = create('x') as unknown as Sync;
     sync(null, prior, now);
     expect(at[now.viewportId]).toBe(3);
@@ -79,13 +79,22 @@ describe.each([
 
 it('holds for that image in that viewport, and for a short while', () => {
   jest.useFakeTimers();
-  placedByCode('p', 7);
-  expect([isPlacedByCode('p', 7), isPlacedByCode('p', 8), isPlacedByCode('q', 7)]).toEqual([
-    true,
-    false,
-    false,
-  ]);
+  placedByCode('p', 'axial:7');
+  const asked = [
+    ['p', 'axial:7'],
+    ['p', 'axial:8'],
+    ['q', 'axial:7'],
+  ];
+  expect(asked.map(([pane, image]) => isPlacedByCode(pane, image))).toEqual([true, false, false]);
   jest.advanceTimersByTime(3001);
-  expect(isPlacedByCode('p', 7)).toBe(false);
+  expect(isPlacedByCode('p', 'axial:7')).toBe(false);
   jest.useRealTimers();
+});
+
+it('is not the image of that number in the next series the viewport has', () => {
+  placedByCode('p', 'axial:7');
+  expect(isPlacedByCode('p', 'coronal:7')).toBe(false);
+  // (nor where the stack does not say which image it was)
+  placedByCode('r', undefined);
+  expect(isPlacedByCode('r', undefined)).toBe(false);
 });

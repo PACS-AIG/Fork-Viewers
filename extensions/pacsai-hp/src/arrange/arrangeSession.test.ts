@@ -3,9 +3,10 @@
  * the real services, writes nothing while it does, puts back everything held
  * on Cancel, and keeps the reader's choice on Use this case.
  */
-import { createArrange, type ArrangeDeps } from './arrangeSession';
+import { createArrange, loadedCase, type ArrangeDeps } from './arrangeSession';
 import { ALL_IN_ONE_CHOICE, MANUAL_CHOICE } from './arrangeModel';
 import type { BrowsingMode } from '../allinone/browsingMode';
+import { clearComparisonRoles, setComparisonRoles } from '../priors/roleRegistry';
 import type { HangingEntry, HangingPreset } from './hangingPresets';
 import type { CaseApplied, PresetsState, SaveAnswer } from './presetStore';
 
@@ -659,4 +660,25 @@ describe('Arrange and late arrivals (milestone 7, PR 3)', () => {
     expect(h.closed).not.toHaveBeenCalled();
     expect(h.interaction).not.toHaveBeenCalled();
   });
+});
+
+it('what a layout is hung over: the case, its prior come since, and all it was last hung over; no exam opened beside it', () => {
+  const study = (StudyInstanceUID: string) => ({ StudyInstanceUID });
+  const [today, before, prior, opened] = ['T', 'B', 'P', 'O'].map(study);
+  const studies: Record<string, object> = { T: today, B: before, P: prior, O: opened };
+  const displaySets = ['O', 'P', 'T', 'B', 'P', 'gone'].map(study);
+  setComparisonRoles({ priors: ['P', 'gone'], siblings: [] });
+  const over = loadedCase({
+    hanging: () =>
+      ({
+        getActiveProtocol: () => ({ activeStudy: study('T') }),
+        studies: [today, before],
+      }) as never,
+    displaySets: () => displaySets,
+    getStudy: uid => studies[uid],
+  });
+  expect(over.studies).toEqual([today, prior, before]);
+  expect(over.activeStudy).toBe(today);
+  expect(over.displaySets).toBe(displaySets);
+  clearComparisonRoles();
 });

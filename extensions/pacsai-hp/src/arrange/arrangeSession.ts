@@ -32,6 +32,7 @@
  * the reader replaces it or keeps it.
  */
 import { protocolIdForMode, type BrowsingMode } from '../allinone/browsingMode';
+import { getStudyRole } from '../priors/roleRegistry';
 import type { HeldView, ViewerPlace } from '../readingDock/viewerPlace';
 import {
   caseFacts,
@@ -77,7 +78,7 @@ export interface ArrangeHanging {
   run: (
     data: { studies?: unknown[]; displaySets: unknown[]; activeStudy?: unknown },
     protocolId?: string,
-    options?: { stageIndex?: number }
+    options?: { stageIndex?: number; displaySetSelectorMap?: Record<string, string> }
   ) => void;
   setProtocol: (protocolId: string, options?: { stageIndex?: number }) => void;
   protocolEngine?: {
@@ -254,25 +255,54 @@ interface Held {
   workspace: WorkspaceState | null;
 }
 
+type LoadedCase = { studies?: unknown[]; displaySets: unknown[]; activeStudy?: unknown };
+/** What is loaded of the case, for the hanging service: its own study first, then its priors and its session's others.
+ *  (Milestone 19, PR 3: not only the studies of the last run. It may have been before the prior came, which a reader
+ *  already at work, or one with the priors off, is not hung again for. But no exam that is loaded because the reader
+ *  opened it or compared with it: a grid of their own would take it into its empty places.) */
+export function loadedCase(
+  deps: Pick<ArrangeDeps, 'hanging' | 'displaySets' | 'getStudy'>
+): LoadedCase {
+  const hps = deps.hanging();
+  const displaySets = deps.displaySets();
+  const active = hps?.getActiveProtocol?.()?.activeStudy ?? null;
+  const uid = active?.StudyInstanceUID ?? hps?.getState?.()?.activeStudyUID;
+  const activeStudy = (uid && deps.getStudy(uid)) || active || undefined;
+  const last = (hps?.studies ?? []) as Array<{ StudyInstanceUID?: string }>;
+  const isOfCase = (it: string | undefined) =>
+    !!getStudyRole(it, uid) || last.some(study => study.StudyInstanceUID === it);
+  const others = [...new Set(displaySets.map(d => d.StudyInstanceUID))]
+    .filter(it => it !== uid && isOfCase(it))
+    .flatMap(it => (it && deps.getStudy(it)) || []);
+  return {
+    studies: activeStudy ? [activeStudy, ...others] : hps?.studies,
+    displaySets,
+    activeStudy,
+  };
+}
+
 /** Runs a protocol over the loaded studies as the viewer's own re-hangs do (milestone 19: a held
- *  place's layout is put back so too, hangingPlace.ts). */
+ *  place's layout is put back so too, hangingPlace.ts; and the comparison ended, or on again, comparison.ts, with
+ *  `instead`: a series of the reader's in the place of the one a selector finds). */
 export function runProtocolOver(
   deps: Pick<ArrangeDeps, 'hanging' | 'displaySets' | 'getStudy'>,
   protocolId: string,
-  stageIndex?: number
+  stageIndex?: number,
+  instead?: Record<string, string>
 ): boolean {
   const hps = deps.hanging();
   if (!hps) {
     return false;
   }
-  const displaySets = deps.displaySets();
-  const active = hps.getActiveProtocol?.()?.activeStudy ?? null;
-  const uid = active?.StudyInstanceUID ?? hps.getState?.()?.activeStudyUID;
-  const activeStudy = (uid && deps.getStudy(uid)) || active || undefined;
-  const run = (options?: { stageIndex?: number }) =>
-    hps.run({ studies: hps.studies, displaySets, activeStudy }, protocolId, options ?? {});
+  const data = loadedCase(deps);
+  const run = (options?: Parameters<ArrangeHanging['run']>[2]) =>
+    hps.run(data, protocolId, options ?? {});
   try {
-    run(stageIndex !== undefined ? { stageIndex } : undefined);
+    run(
+      stageIndex !== undefined
+        ? { stageIndex, ...(instead ? { displaySetSelectorMap: instead } : {}) }
+        : undefined
+    );
     return true;
   } catch (_) {
     // The stage asked for cannot be shown with these studies: the protocol's own first.
@@ -741,8 +771,10 @@ export function createArrange(deps: ArrangeDeps): Arrange {
       }
       const place = deps.place();
       if (place && h.view) {
+        // (milestone 19: until the reader has other images hung: the comparison ended with the press that closed this)
+        const put = imagesNow();
         try {
-          const { missing } = await place.restore(h.view);
+          const { missing } = await place.restore(h.view, () => sameImages(imagesNow(), put));
           tally.restoredViews++;
           tally.missingSeries += missing.length;
         } catch (_) {
