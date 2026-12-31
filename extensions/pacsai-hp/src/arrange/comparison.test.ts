@@ -120,6 +120,7 @@ function openCase(
   /** Series the reader has turned, or turned over. */
   const views: Record<string, object> = {};
   const seriesOf = (id: string) => grid.viewports.get(id)?.displaySetInstanceUIDs[0];
+  let hung = 0;
   hps.subscribe(hps.EVENTS.PROTOCOL_CHANGED, ({ viewportMatchDetails }: any) => {
     const was = seriesOf(grid.activeViewportId);
     const viewports = new Map<string, any>(
@@ -129,6 +130,7 @@ function openCase(
           viewportId,
           displaySetInstanceUIDs: displaySetsInfo.map((x: any) => x.displaySetInstanceUID),
           displaySetOptions: displaySetsInfo.map((x: any) => x.displaySetOptions),
+          viewportOptions: { presentationIds: { lutPresentationId: `page ${++hung}` } },
         },
       ])
     );
@@ -160,11 +162,18 @@ function openCase(
       storePresentation: jest.fn(),
       takeWindowAlong: jest.fn(),
       getCornerstoneViewport: () => ({ getProperties: () => ({ voiRange: seen.now }) }),
+      // (a pane has taken in what the grid tells of it, unless a test says otherwise)
+      getViewportInfo: (id: string) => ({
+        getPresentationIds: () =>
+          (mockServices.viewportGridService as any).getState().viewports.get(id)?.viewportOptions
+            .presentationIds,
+      }),
     },
   });
   mockPair.likeOf.mockReset().mockReturnValue(null);
   hps._servicesManager.services = mockServices;
   mockPlace.capture.mockImplementation(() => ({
+    grid: (mockServices.viewportGridService as any).getState(),
     viewports: [...grid.viewports.values()].map(pane => ({
       viewportId: pane.viewportId,
       displaySetInstanceUIDs: pane.displaySetInstanceUIDs,
@@ -451,6 +460,21 @@ it('at another window of the series than the page’s, both exams are at the rea
   // as the two stood, the prior is as OHIF keeps it
   c.press('again');
   expect(along()).toEqual([today]);
+  // at the page's own window next: in that place the prior has had the bone window, and is at today's again
+  c.press('end');
+  c.readPane(0);
+  c.see(0, 79);
+  along();
+  c.press('again');
+  expect(along()).toEqual([today, prior]);
+  // (the prior's other series has not, though it goes to a place of the same name)
+  c.press('end');
+  c.goTo('current-only-2');
+  c.read('today COR BRAIN 3mm');
+  along();
+  c.press('again');
+  expect(along()).toEqual([c.uidOf('today COR BRAIN 3mm')]);
+  c.goTo('ax-0-cp');
   // and at one of their own, the one of the window the layout had for it
   c.see(18, 52);
   c.press('end');
@@ -610,34 +634,37 @@ it('says how often it was ended, and whether it is so now, for a prior picked be
   expect([comparisonEnded.times() - before, comparisonEnded.isSo()]).toEqual([1, false]);
 });
 
-it('the grid follows one render later: its pane is the active one then, but not once the reader has turned the page', async () => {
-  const c = openCase();
-  c.goToPairOf('COR SOFT 3mm');
+/** A press whose page the grid tells of only once `meanwhile` is over, as it does while the viewer is busy. */
+async function pressLate(
+  c: ReturnType<typeof openCase>,
+  mark: 'end' | 'again',
+  meanwhile: () => void
+): Promise<void> {
   const grid = mockServices.viewportGridService as any;
   const { getState } = grid;
-  const late = async (meanwhile: () => void) => {
-    const old = getState();
-    grid.getState = () => old;
-    c.press('end');
-    // (OHIF has made another pane the active one)
+  const old = getState();
+  grid.getState = () => old;
+  c.press(mark);
+  meanwhile();
+  grid.getState = getState;
+  await aMoment();
+}
+
+it('names the active pane in the press itself and never after: a click on another picture stays, however late the page is', async () => {
+  const c = openCase();
+  c.goToPairOf('COR SOFT 3mm');
+  const named = jest.spyOn(mockServices.viewportGridService as any, 'setActiveViewportId');
+  await pressLate(c, 'end', () => {
+    expect(c.active()).toBe(c.uidOf('today COR SOFT 3mm'));
+    expect(named).toHaveBeenCalledTimes(1);
     c.readPane(0);
-    grid.setActiveViewportId([...getState().viewports.keys()][0]);
-    meanwhile();
-    grid.getState = getState;
-    await aMoment();
-  };
-  await late(() => undefined);
-  expect(c.names().indexOf('today COR SOFT 3mm')).toBeGreaterThan(0);
-  expect(c.active()).toBe(c.uidOf('today COR SOFT 3mm'));
-  c.press('again');
-  // on the page after, that series stands beside another, which the reader is at
-  await late(() => {
-    grid.getState = getState;
-    c.goTo('current-group-1');
-    expect(c.names()).toEqual(['today COR SOFT 3mm', 'today SAG SOFT 3mm']);
-    c.readPane(1);
   });
-  expect(c.active()).toBe(c.uidOf('today SAG SOFT 3mm'));
+  expect(c.active()).toBe(c.uidOf('today AX LUNG 1.25mm'));
+  await pressLate(c, 'again', () => c.readPane(1));
+  expect(c.names()).toEqual(['today AX LUNG 1.25mm', 'prior AX LUNG 1.25mm']);
+  expect(c.active()).toBe(c.uidOf('prior AX LUNG 1.25mm'));
+  // (each press, and each click)
+  expect(named).toHaveBeenCalledTimes(4);
 });
 
 it('stores how each series stands before the page changes, for OHIF to open it so', () => {
@@ -694,6 +721,63 @@ it.each([
   c.press('end');
   expect(isWanted()).toBe(false);
   await aMoment();
+});
+
+describe('a turned picture', () => {
+  const turned = () => {
+    const c = openCase();
+    c.goToPairOf('COR SOFT 3mm');
+    c.turn({ presentation: { rotation: 90 } });
+    return c;
+  };
+
+  it('is put back once the grid has followed, and leaves the one the reader has clicked on since the active one', async () => {
+    const c = turned();
+    await pressLate(c, 'end', () => c.readPane(0));
+    const [[held]] = mockPlace.restore.mock.calls as any;
+    const { viewports, activeViewportId } = held.grid;
+    expect(viewports.get(activeViewportId).displaySetInstanceUIDs).toEqual([
+      c.uidOf('today AX LUNG 1.25mm'),
+    ]);
+  });
+
+  it('is not turned in a pane that shows the page before still: its window would be stored as that one\u2019s', async () => {
+    const c = turned();
+    const viewports = mockServices.cornerstoneViewportService as any;
+    const { getViewportInfo } = viewports;
+    viewports.getViewportInfo = () => ({
+      getPresentationIds: () => ({ lutPresentationId: 'old' }),
+    });
+    c.press('end');
+    await aMoment();
+    viewports.getViewportInfo = () => undefined;
+    await aMoment();
+    expect(mockPlace.restore).not.toHaveBeenCalled();
+    viewports.getViewportInfo = getViewportInfo;
+    await aMoment();
+    expect(mockPlace.restore).toHaveBeenCalledTimes(1);
+  });
+
+  // (the pane of today's beside the prior has one name on every page)
+  it('is not turned on the page that is up still, nor on another the reader has gone on to', async () => {
+    const c = turned();
+    c.press('end');
+    await aMoment();
+    mockPlace.restore.mockClear();
+    await pressLate(c, 'again', () => expect(mockPlace.restore).not.toHaveBeenCalled());
+    expect(mockPlace.restore).toHaveBeenCalledTimes(1);
+    c.press('end');
+    await aMoment();
+    mockPlace.restore.mockClear();
+    const grid = mockServices.viewportGridService as any;
+    const { getState } = grid;
+    await pressLate(c, 'again', () => {
+      grid.getState = getState;
+      c.goTo('axlung-0-cp');
+    });
+    expect(c.names()).toEqual(['today AX LUNG 1.25mm', 'prior AX LUNG 1.25mm']);
+    expect(mockPlace.restore).not.toHaveBeenCalled();
+  });
 });
 
 it('stands on nothing else: a grid of the reader’s own, series picked by hand, no prior, or not offered', () => {

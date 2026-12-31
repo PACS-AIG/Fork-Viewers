@@ -64,7 +64,10 @@ type Events = {
   EVENTS?: Record<string, string>;
 };
 type Shown = { displaySetInstanceUID?: string; displaySetOptions?: Place };
-type Hanging = ArrangeHanging & {
+type Hanging = Omit<ArrangeHanging, 'getActiveProtocol'> & {
+  getActiveProtocol: () => ReturnType<ArrangeHanging['getActiveProtocol']> & {
+    viewportMatchDetails?: ReadonlyMap<string, { displaySetsInfo: Shown[] }>;
+  };
   shownByStage?: (loaded?: {
     studies?: unknown[];
     displaySets: unknown[];
@@ -184,6 +187,9 @@ type Viewports = {
   getCornerstoneViewport?: (
     viewportId: string
   ) => { getProperties?: () => { voiRange?: Range } } | null | undefined;
+  getViewportInfo?: (
+    viewportId: string
+  ) => { getPresentationIds?: () => { lutPresentationId?: string } | null | undefined } | undefined;
   storePresentation?: (pane: { viewportId: string }) => void;
   takeWindowAlong?: (pane: GridPane, place: Place | undefined) => void;
 };
@@ -214,39 +220,48 @@ function isTurned({ presentation, flipped }: NonNullable<HeldViewport['view']>):
   const turn = Math.abs(rotation % 360);
   return Math.min(turn, 360 - turn) > 0.01 || flipped.some(Boolean);
 }
-/** Once the page is up (the grid follows one render later): the pane that has the series is the active one, and a picture
- *  the reader had turned is so again. OHIF keeps the image, the zoom, the place and the window of a series, not that.
- *  Until the pages change once more, by this or as the reader turns to another. */
-let settlings = 0;
-async function settle(
-  series: string,
-  place: Place | undefined,
-  withPrior: boolean,
-  was: HeldViewport | undefined
+/** The pane of the page just hung that has a series in its place there. (The grid tells of it one render later.) */
+function paneOf(series: string, place: Place | undefined): string | undefined {
+  const panes = hanging()?.getActiveProtocol().viewportMatchDetails ?? [];
+  return [...panes].find(
+    ([, { displaySetsInfo }]) =>
+      displaySetsInfo[0]?.displaySetInstanceUID === series &&
+      isSamePlace(displaySetsInfo[0].displaySetOptions, place)
+  )?.[0];
+}
+/** A picture the reader had turned is so again on its next page: OHIF keeps the image, the zoom, the place and the window
+ *  of a series, not that. Until the pages change once more, by this or as the reader turns to another. */
+let turns = 0;
+async function turnAgain(
+  viewportId: string | undefined,
+  was: HeldViewport | undefined,
+  before: Grid | null
 ): Promise<void> {
-  const mine = ++settlings;
+  const mine = ++turns;
+  const view = was?.view;
+  if (!viewportId || !view || !isTurned(view)) {
+    return;
+  }
   const page = hanging()?.getState?.()?.stageIndex;
-  const isWanted = () => mine === settlings && hanging()?.getState?.()?.stageIndex === page;
-  const paneUp = (): GridPane | undefined => {
-    const [panes, priors] = [[...(grid()?.viewports.values() ?? [])], ofPriors()];
-    const isOf = (pane: GridPane) =>
-      pane.displaySetInstanceUIDs?.[0] === series &&
-      isSamePlace(pane.displaySetOptions?.[0], place);
-    return panes.some(pane => shows(pane, priors)) === withPrior ? panes.find(isOf) : undefined;
+  const isWanted = () => mine === turns && hanging()?.getState?.()?.stageIndex === page;
+  /** The grid has followed, and the pane has taken its page in. (One that was on the page before as well shows that one
+   *  until then: put on it, this would be stored as how the series stood there.) */
+  const isUp = (): boolean => {
+    const now = grid();
+    const wanted = now === before ? null : now?.viewports.get(viewportId)?.viewportOptions;
+    const info = service<Viewports>('cornerstoneViewportService')?.getViewportInfo?.(viewportId);
+    const has = info?.getPresentationIds?.();
+    return !!wanted && !!has && has.lutPresentationId === wanted.presentationIds?.lutPresentationId;
   };
   const until = Date.now() + 5000;
-  while (!paneUp()) {
+  while (!isUp()) {
     await new Promise(done => window.setTimeout(done, 30));
     if (!isWanted() || Date.now() > until) {
       return;
     }
   }
-  const { viewportId } = paneUp() as GridPane;
-  if (grid()?.activeViewportId !== viewportId) {
-    activate(viewportId);
-  }
-  const [viewer, view] = [readingViewerPlace(), was?.view];
-  const now = view && isTurned(view) ? viewer?.capture() : null;
+  const viewer = readingViewerPlace();
+  const now = viewer?.capture();
   const pane = now?.viewports.find(it => it.viewportId === viewportId);
   if (now && pane) {
     // (the image is OHIF's: put back here too, it would be no roll of the reader's for a while)
@@ -306,6 +321,8 @@ interface Ended {
   place: Place | undefined;
 }
 let endedOn: Ended | null = null;
+/** The places of the prior's series that have had today's window. */
+const wentAlong = new Set<string>();
 
 /** Where the series the reader is at goes: the page, and its place there; and the prior's series beside it, where that is
  *  not the page's own. */
@@ -445,19 +462,18 @@ export function compareLayouts(on: boolean): boolean {
   storePlaces();
   if (pane && series) {
     takeWindowAlong(pane, series, goes.place);
-    // (at another window of the series than that page's the prior is at the reader's too; but not where the two are as
-    // they stood)
+    // (at another window of the series than that page's the prior is at the reader's too, and in that place from then on:
+    // it would be at that one still, beside today's at the page's own; but not where the two are as they stood)
+    const spot = there?.displaySetOptions;
+    const its = [beside, spot?.id, windowOf(spot)].join();
     const isOther = !!windowOf(goes.place) && windowOf(goes.place) !== windowOf(place);
-    if (beside && isOther && goes !== stood) {
-      takeWindowAlong(pane, beside, there?.displaySetOptions);
+    if (beside && (isOther || wentAlong.has(its)) && goes !== stood) {
+      wentAlong.add(its);
+      takeWindowAlong(pane, beside, spot);
     }
   }
-  const held = readingViewerPlace()?.capture();
-  // (OHIF makes the pane that shows what the active one did the active one)
-  if (pane && grid()?.viewports.has(pane.viewportId)) {
-    activate(pane.viewportId);
-  }
-  const theirs = [...(grid()?.viewports.values() ?? [])].find(it => shows(it, priors));
+  const [held, before] = [readingViewerPlace()?.capture(), grid()];
+  const theirs = [...(before?.viewports.values() ?? [])].find(it => shows(it, priors));
   const page = nameOf(stageIndex);
   // (each in its place there, whichever series the page would find for it)
   const inPlaces = [
@@ -468,6 +484,12 @@ export function compareLayouts(on: boolean): boolean {
   );
   if (!runProtocolOver(CASE, protocolId, goes.at, Object.fromEntries(inPlaces))) {
     return false;
+  }
+  // The pane that has the series is the active one, from the page's own render on. (OHIF has the first that shows it, of
+  // the three windows of a head too; and any later this would go over a click of the reader's on another.)
+  const at = series ? paneOf(series, goes.place) : undefined;
+  if (at) {
+    activate(at);
   }
   if (!on) {
     timesEnded++;
@@ -480,10 +502,11 @@ export function compareLayouts(on: boolean): boolean {
   // The reader's choice for this case, as Arrange's: no preset goes over it, and what arrives later waits for them.
   markCaseChoice();
   latchInteraction('arrange', { hung: true });
-  if (series) {
-    const mine = held?.viewports.find(it => it.viewportId === pane?.viewportId);
-    void settle(series, goes.place, !!there, mine);
-  }
+  void turnAgain(
+    at,
+    held?.viewports.find(it => it.viewportId === pane?.viewportId),
+    before
+  );
   changed();
   return true;
 }
