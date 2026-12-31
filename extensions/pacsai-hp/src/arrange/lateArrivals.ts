@@ -16,7 +16,8 @@
  * as before.
  */
 
-import { isOnlyCompared } from '../priors/roleRegistry';
+import { hangingIgnoresPriors } from '../allinone/browsingMode';
+import { getPriorUIDs, isOnlyCompared } from '../priors/roleRegistry';
 
 /** What set the latch: input on the images, the rail or a tool, or a layout the reader chose. */
 export type LatchReason = 'scroll' | 'images' | 'series' | 'tool' | 'keys' | 'browsing' | 'arrange';
@@ -117,8 +118,9 @@ function runHeld(run: () => void): void {
 // ---- the images the layout on screen was hung with ------------------------
 
 /** The display sets that are images the layouts hang: no all-in-one composite, no shell, no frameless set (SR), and
- *  (milestone 19) none of an exam loaded only to be compared. */
+ *  (milestone 19) none of an exam loaded only to be compared, nor of a prior the layouts leave out ("current only"). */
 function imageUIDs(sets: ReadonlyArray<DisplaySetLike>): string[] {
+  const leftOut = hangingIgnoresPriors() ? getPriorUIDs() : [];
   return sets
     .filter(
       ds =>
@@ -126,7 +128,8 @@ function imageUIDs(sets: ReadonlyArray<DisplaySetLike>): string[] {
         ds.isAllInOne !== true &&
         ds.unsupported !== true &&
         (ds.numImageFrames ?? 0) > 0 &&
-        !isOnlyCompared(ds.StudyInstanceUID)
+        !isOnlyCompared(ds.StudyInstanceUID) &&
+        !leftOut.includes(ds.StudyInstanceUID ?? '')
     )
     .map(ds => ds.displaySetInstanceUID as string);
 }

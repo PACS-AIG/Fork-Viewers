@@ -22,6 +22,8 @@ const StudyItem = ({
   onClick,
   isExpanded,
   displaySets,
+  // pacsai (milestone 19, PR 3): what the rail says in place of the series, where none is left of a search.
+  note,
   activeDisplaySetInstanceUIDs,
   onClickThumbnail,
   onDoubleClickThumbnail,
@@ -143,6 +145,14 @@ const StudyItem = ({
             event.stopPropagation();
           }}
         >
+          {isExpanded && note && (
+            <div
+              className="text-muted-foreground px-[8px] py-[6px] text-[11px]"
+              data-cy="series-search-none"
+            >
+              {String(note)}
+            </div>
+          )}
           {isExpanded && displaySets && (
             <ThumbnailList
               thumbnails={displaySets}
@@ -169,6 +179,7 @@ StudyItem.propTypes = {
   onClick: PropTypes.func.isRequired,
   isExpanded: PropTypes.bool,
   displaySets: PropTypes.array,
+  note: PropTypes.string,
   activeDisplaySetInstanceUIDs: PropTypes.array,
   onClickThumbnail: PropTypes.func,
   onDoubleClickThumbnail: PropTypes.func,

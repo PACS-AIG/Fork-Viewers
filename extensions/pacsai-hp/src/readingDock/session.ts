@@ -279,7 +279,7 @@ export function setReadingHanging(place: HangingPlace | null): void {
 }
 export type ReadingCompare = Pick<
   ReadingDockDeps,
-  'comparePair' | 'comparedPrior' | 'compareEnded' | 'paneLinks'
+  'comparePair' | 'comparedPrior' | 'compareEnded' | 'paneLinks' | 'chrome'
 >;
 let readingCompare: ReadingCompare = {};
 export function setReadingCompare(parts: ReadingCompare): void {

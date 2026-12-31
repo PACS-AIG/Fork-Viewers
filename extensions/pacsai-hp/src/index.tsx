@@ -48,6 +48,7 @@ import {
 import { launchFromQuery, routeStudyOf } from './readingDock/islandLoader';
 import { READING_MIC_KEY, READING_MODES } from './readingDock/dockModel';
 import { railLayoutProps } from './readingDock/seriesRail';
+import { createSeriesSearch } from './readingDock/seriesSearch';
 import {
   enterReadingSystem,
   setReadingSystemUser,
@@ -80,6 +81,10 @@ import { READING_MODES_UITYPE, REFINE_AVAILABLE_EVALUATOR } from './getToolbarMo
 import initAllInOneAutoRefresh from './allinone/initAllInOneAutoRefresh';
 import initPaneLinks from './sync/initPaneLinks';
 import initScrollSyncBinding from './sync/initScrollSyncBinding';
+import {
+  comparisonOverlayItem,
+  COMPARISON_OVERLAY_ITEM_ID,
+} from './overlays/comparisonOverlayItem';
 import { linkOverlayItem, LINK_OVERLAY_ITEM_ID } from './overlays/linkOverlayItem';
 import { watchLinkTool } from './toolbar/linkTool';
 import initMomentumScroll from './momentum/initMomentumScroll';
@@ -259,6 +264,11 @@ export {
   // Rev 11 milestone 19, PR 2 (F110): the panes' links, for the radcopilot mode.
   linkOverlayItem,
   LINK_OVERLAY_ITEM_ID,
+  // PR 3: End compare, and Compare.
+  comparisonOverlayItem,
+  COMPARISON_OVERLAY_ITEM_ID,
+  // and the series list's search.
+  createSeriesSearch,
   watchLinkTool,
   getShownRole,
   formatStudyDateTime,

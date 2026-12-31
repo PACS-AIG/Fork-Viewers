@@ -66,6 +66,8 @@ import {
   registerRefineTool,
   linkOverlayItem,
   LINK_OVERLAY_ITEM_ID,
+  comparisonOverlayItem,
+  createSeriesSearch,
   watchLinkTool,
 } from '@ohif/extension-pacsai-hp';
 import { id } from './id';
@@ -154,8 +156,8 @@ type PaneLinkServices = {
   viewportGridService: { getActiveViewportId?: () => string | undefined };
 };
 let stopLinkTool: (() => void) | null = null;
-/** Milestone 19, PR 2 (29 Dec 2026; F110): the panes' link marks, under CURRENT and PRIOR, and the menu's link. Both show
- *  nothing of it until the report's app offers it. */
+/** Milestone 19, PR 2 (29 Dec 2026; F110): the panes' link marks, under CURRENT and PRIOR, and the menu's link; PR 3:
+ *  End compare and Compare under the marks. All show nothing until the report's app offers it. */
 function addPaneLinks({
   customizationService,
   toolbarService,
@@ -165,7 +167,7 @@ function addPaneLinks({
   const items = Array.isArray(corner) ? (corner as Array<{ id?: string }>) : [];
   if (!items.some(item => item?.id === LINK_OVERLAY_ITEM_ID)) {
     customizationService.setCustomizations({
-      'viewportOverlay.topRight': { $set: [...items, linkOverlayItem] },
+      'viewportOverlay.topRight': { $set: [...items, linkOverlayItem, comparisonOverlayItem] },
     });
   }
   stopLinkTool?.();
@@ -356,11 +358,19 @@ function modeFactory({ modeConfiguration }: { modeConfiguration?: Record<string,
       sessionProtocol = (args.servicesManager.services as Record<string, unknown>)
         .hangingProtocolService as typeof sessionProtocol;
       if (readingDockEnabled()) {
-        const { toolbarService, customizationService } = args.servicesManager.services;
+        const { toolbarService, customizationService, displaySetService } =
+          args.servicesManager.services;
         // The reader's report is the app's: OHIF's own (an SR) asks nothing here.
         // A mode customization, so the next mode entered starts without it.
         customizationService.setCustomizations({
           [TRACKING_PROMPTS_CUSTOMIZATION]: { $set: false },
+          // Milestone 19, PR 3: the rail's search, once the report's app offers it.
+          'studyBrowser.seriesSearch': {
+            $set: createSeriesSearch(
+              () => displaySetService.getActiveDisplaySets(),
+              () => currentReadingDock()?.focusReport()
+            ),
+          },
         });
         toolbarService.addButtons(readingButtons);
         toolbarService.createButtonSection(

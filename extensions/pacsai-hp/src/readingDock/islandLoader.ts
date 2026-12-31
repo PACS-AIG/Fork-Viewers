@@ -122,6 +122,8 @@ export type IslandLoadResult =
       measurementUse?: boolean;
       /** Milestone 19, PR 2 (F110): and its `linkedScroll` one. */
       linkedScroll?: boolean;
+      /** PR 3: and its `viewerChrome` one. */
+      viewerChrome?: boolean;
     }
   | { ok: false; failure: IslandLoadFailure; detail?: string };
 
@@ -186,13 +188,14 @@ export async function loadIsland({
     return { ok: false, failure: 'ISLAND_VERSION_MISMATCH', detail: `${String(api)} v${String(version)}` };
   }
   const build = typeof m.ISLAND_BUILD === 'string' ? m.ISLAND_BUILD : null;
-  const { measurementUse, linkedScroll } = flags as Record<string, unknown>;
+  const { measurementUse, linkedScroll, viewerChrome } = flags as Record<string, unknown>;
   return {
     ok: true,
     module: m,
     build,
     ...(measurementUse === true ? { measurementUse } : {}),
     ...(linkedScroll === true ? { linkedScroll } : {}),
+    ...(viewerChrome === true ? { viewerChrome } : {}),
   };
 }
 

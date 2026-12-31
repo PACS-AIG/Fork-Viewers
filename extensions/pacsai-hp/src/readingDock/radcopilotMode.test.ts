@@ -77,6 +77,8 @@ jest.mock('@ohif/extension-pacsai-hp', () => ({
   // Milestone 19, PR 2 (F110): the panes' link marks and the menu's link.
   linkOverlayItem: { id: 'pacsai-link-mark' },
   LINK_OVERLAY_ITEM_ID: 'pacsai-link-mark',
+  comparisonOverlayItem: { id: 'pacsai-comparison' },
+  createSeriesSearch: () => 'the search',
   watchLinkTool: jest.fn(() => mockStopLinkTool),
 }));
 
@@ -372,7 +374,11 @@ describe('the radcopilot mode', () => {
     m.onModeEnter.call(m, { servicesManager: on.servicesManager });
     // The default scope (mode): cleared when the next mode enters.
     expect(on.customizations[0]).toEqual({
-      c: { 'measurementTracking.prompts': { $set: false } },
+      c: {
+        'measurementTracking.prompts': { $set: false },
+        // milestone 19, PR 3
+        'studyBrowser.seriesSearch': { $set: 'the search' },
+      },
       scope: undefined,
     });
   });
@@ -393,6 +399,7 @@ describe('the radcopilot mode', () => {
     expect(s.customizationService.getCustomization('viewportOverlay.topRight')).toEqual([
       { id: 'role' },
       { id: 'pacsai-link-mark' },
+      { id: 'pacsai-comparison' }, // (PR 3)
     ]);
     expect(watch.mock.calls.map(([toolbar, active]) => [toolbar === s.toolbarService, active()])).toEqual(
       [

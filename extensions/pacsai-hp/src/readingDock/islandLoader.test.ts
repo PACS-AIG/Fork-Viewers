@@ -48,6 +48,9 @@ describe('loadIsland', () => {
     // Milestone 19, PR 2 (F110)
     expect(await at({ linkedScroll: true })).toMatchObject({ ok: true, linkedScroll: true });
     expect(await at({ linkedScroll: 1 })).not.toHaveProperty('linkedScroll');
+    // PR 3
+    expect(await at({ viewerChrome: true })).toMatchObject({ ok: true, viewerChrome: true });
+    expect(await at({ viewerChrome: 'on' })).not.toHaveProperty('viewerChrome');
   });
 
   it('never imports when the app does not serve the island (WORKSPACE_VIEWER_HOST off)', async () => {

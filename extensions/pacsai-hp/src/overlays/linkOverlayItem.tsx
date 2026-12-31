@@ -59,14 +59,14 @@ const RESET = 'Forget where you lined them up, and roll the two together at abou
 type Tone = 'quiet' | 'on' | 'end' | 'next';
 const CLEAR = 'rgba(0, 0, 0, 0.55)';
 const CYAN = '#5FD0F5';
-const TONES: Readonly<Record<Tone, React.CSSProperties>> = {
+export const TONES: Readonly<Record<Tone, React.CSSProperties>> = {
   quiet: { background: CLEAR, borderColor: '#6B8AA5', color: '#CFE3F3' },
   on: { background: CLEAR, borderColor: CYAN, color: CYAN },
   end: { background: CLEAR, borderColor: '#FBBF24', color: '#FBBF24' },
   next: { background: CYAN, borderColor: CYAN, color: '#04121C' },
 };
 
-const BUTTON: React.CSSProperties = {
+export const BUTTON: React.CSSProperties = {
   display: 'inline-flex',
   alignItems: 'center',
   gap: 5,
@@ -119,14 +119,14 @@ const Chain = () => (
   </svg>
 );
 
-const stop = (event: React.SyntheticEvent) => {
+export const stop = (event: React.SyntheticEvent) => {
   // the press is no tool's on the image beneath, and leaves the caret in the report
   event.preventDefault();
   event.stopPropagation();
 };
 
 /** A double-click is one press: its second would undo the first, or line up what the reader has not. */
-const onPress = (press: (viewportId: string) => void, viewportId: string) => {
+export const onPress = (press: (viewportId: string) => void, viewportId: string) => {
   return (event: React.MouseEvent) => {
     stop(event);
     if (event.detail < 2) {
@@ -135,12 +135,12 @@ const onPress = (press: (viewportId: string) => void, viewportId: string) => {
   };
 };
 
-export function LinkMarkButton({ viewportId, element }: { viewportId: string; element?: Element }) {
-  const mark = useSyncExternalStore(subscribeLinks, () => linkMarkOf(viewportId));
-  const row = useRef<HTMLDivElement>(null);
-  const shown = mark !== null;
-
-  // Pressed, the next thing is to roll, with the pointer still on it: the mark hands the wheel to its pane.
+/** Pressed, the next thing is to roll, with the pointer still on it: what stands there hands the wheel to its pane. */
+export function useWheelOn(
+  row: React.RefObject<HTMLElement>,
+  element: Element | undefined,
+  shown: boolean
+): void {
   useEffect(() => {
     const el = row.current;
     if (!shown || !el || !element) {
@@ -153,7 +153,13 @@ export function LinkMarkButton({ viewportId, element }: { viewportId: string; el
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [element, shown]);
+  }, [row, element, shown]);
+}
+
+export function LinkMarkButton({ viewportId, element }: { viewportId: string; element?: Element }) {
+  const mark = useSyncExternalStore(subscribeLinks, () => linkMarkOf(viewportId));
+  const row = useRef<HTMLDivElement>(null);
+  useWheelOn(row, element, mark !== null);
 
   if (!mark) {
     return null;

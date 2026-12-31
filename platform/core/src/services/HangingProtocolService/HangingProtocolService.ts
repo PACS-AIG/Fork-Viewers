@@ -980,6 +980,42 @@ export default class HangingProtocolService extends PubSubService {
     });
   }
 
+  /**
+   * pacsai (Rev 11 milestone 19, 31 Dec 2026): what each of the active protocol's stages would show, were it run now: of
+   * each viewport the id of the selector and the display set it finds; null for one that would not be enabled. Asked
+   * before a run, so that the case is hung once, on the stage that is wanted. Nothing of the one hung now changes.
+   */
+  public shownByStage(): Array<Array<{ id: string; displaySetInstanceUID: string }> | null> {
+    const hungNow = this.displaySetMatchDetails;
+    this.displaySetMatchDetails = new Map();
+    try {
+      return (this.protocol?.stages ?? []).map(stage => {
+        const { matchedViewports, viewportMatchDetails } = this._matchAllViewports(
+          stage,
+          {},
+          new Map()
+        );
+        const { passive, enabled } = stage.stageActivation ?? {};
+        if (
+          !this.matchActivation(matchedViewports, passive, 0) ||
+          !this.matchActivation(matchedViewports, enabled, 1)
+        ) {
+          return null;
+        }
+        return [...viewportMatchDetails.values()].flatMap(({ displaySetsInfo }) =>
+          displaySetsInfo
+            .filter(info => !!info.displaySetInstanceUID)
+            .map(({ displaySetInstanceUID, displaySetOptions }) => ({
+              id: displaySetOptions?.id,
+              displaySetInstanceUID,
+            }))
+        );
+      });
+    } finally {
+      this.displaySetMatchDetails = hungNow;
+    }
+  }
+
   private _findStageIndex(options = null as HangingProtocol.SetProtocolOptions): number | void {
     const stageId = options?.stageId;
     const protocol = this.protocol;
