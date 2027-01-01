@@ -180,6 +180,10 @@ function initMomentumScroll(): void {
       }
       stopCoast('element disabled');
       clearTimeout(idleTimer);
+      // A stack goes to an image that has not come yet 40 ms late; its pane closed by then (its size changed as
+      // the page was turned), that threw. Cornerstone means to drop it here, and looks for it on another object
+      // (StackViewport.initializeElementDisabledHandler).
+      clearTimeout(stackViewport()?.debouncedTimeout);
       rests.delete(rest);
       element.removeEventListener('wheel', onWheel);
       element.removeEventListener('pointerdown', onPointerDown, true);
