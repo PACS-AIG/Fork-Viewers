@@ -67,3 +67,11 @@ it.each([
   jest.advanceTimersByTime(2000);
   expect(index).toBeGreaterThan(there + 3);
 });
+it('a pane that closes takes along the scroll it had still to do', () => {
+  const late = jest.fn();
+  const waits = { ...viewport, debouncedTimeout: setTimeout(late, 40) };
+  (getEnabledElement as jest.Mock).mockReturnValue({ viewport: waits });
+  tell('ELEMENT_DISABLED');
+  jest.advanceTimersByTime(100);
+  expect(late).not.toHaveBeenCalled();
+});
