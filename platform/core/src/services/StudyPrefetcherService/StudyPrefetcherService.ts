@@ -290,8 +290,15 @@ class StudyPrefetcherService extends PubSubService {
       return;
     }
 
-    const activeViewport = viewports.get(activeViewportId);
-    const displaySetUpdated = this._setActiveDisplaySetsUIDs(activeViewport.displaySetInstanceUIDs);
+    // PACS AI fix (M19, 1 Jan 2027): an active viewport is told of a moment after it is set. Where the
+    // layout changed in the same go it is gone by then, or not there yet: it threw here, and nobody
+    // after this listener heard of it. The grid's own event follows, for the one that is active then.
+    const activeDisplaySetUIDs = viewports.get(activeViewportId)?.displaySetInstanceUIDs;
+    if (!activeDisplaySetUIDs) {
+      return;
+    }
+
+    const displaySetUpdated = this._setActiveDisplaySetsUIDs(activeDisplaySetUIDs);
 
     if (forceRestart || displaySetUpdated) {
       this._restartPrefetching();
