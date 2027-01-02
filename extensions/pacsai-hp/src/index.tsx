@@ -88,6 +88,7 @@ import {
 import { linkOverlayItem, LINK_OVERLAY_ITEM_ID } from './overlays/linkOverlayItem';
 import { watchLinkTool } from './toolbar/linkTool';
 import initMomentumScroll from './momentum/initMomentumScroll';
+import installScrollToNewest from './momentum/scrollToNewest';
 import initPerfusion4DProvider from './perfusion/initPerfusion4DProvider';
 import registerHangingAttributes from './protocols/hangingAttributes';
 import { endCaseBrowsingMode } from './allinone/browsingMode';
@@ -231,6 +232,7 @@ const pacsaiHpExtension: Types.Extensions.Extension = {
     // Flick-and-coast wheel scrolling for stack viewports (kill switch:
     // PACSAI_FLAGS.disableMomentumScroll; debug: PACSAI_DEBUG_MOMENTUM).
     initMomentumScroll();
+    installScrollToNewest();
 
     // Synthetic TemporalPositionIdentifier (from AcquisitionNumber) for perfusion
     // series lacking standard temporal tags → cs3d 4D detection + dynamic volume +
