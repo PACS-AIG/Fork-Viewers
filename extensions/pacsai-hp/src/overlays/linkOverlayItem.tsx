@@ -84,21 +84,30 @@ export const BUTTON: React.CSSProperties = {
   zIndex: 30,
 };
 /** As wide as "Ends here", the longest it says. */
-const MARK: React.CSSProperties = { ...BUTTON, justifyContent: 'center', minWidth: 97 };
+const MARK: React.CSSProperties = {
+  ...BUTTON,
+  justifyContent: 'center',
+  minWidth: 97,
+  marginTop: 4,
+};
+const BACK: React.CSSProperties = { ...BUTTON, ...TONES.quiet, marginTop: 4, maxHeight: 40 };
 /** Out of sight at once, but the pointer's for as long as a double-click takes: its second press would be the image's, and
- *  make the pane large. */
+ *  make the pane large. Then of no height: under the mark it would keep what stands below (End compare) away from it. */
 const GONE: React.CSSProperties = {
   visibility: 'hidden',
   opacity: 0,
-  transition: 'visibility 0s 500ms',
+  marginTop: 0,
+  maxHeight: 0,
+  padding: '0 7px',
+  borderWidth: '0 1px',
+  transition: 'all 0s 500ms, opacity 0s',
 };
 /** The mark at the right; Reset beside it, or under it where the corner is too narrow for both. */
 const ROW: React.CSSProperties = {
   display: 'flex',
   flexDirection: 'row-reverse',
   flexWrap: 'wrap',
-  gap: 4,
-  marginTop: 4,
+  columnGap: 4,
 };
 
 const Chain = () => (
@@ -193,7 +202,7 @@ export function LinkMarkButton({ viewportId, element }: { viewportId: string; el
         onMouseDown={stop}
         onDoubleClick={stop}
         onClick={onPress(resetLink, viewportId)}
-        style={{ ...BUTTON, ...TONES.quiet, ...(saysLinedUp(mark) ? {} : GONE) }}
+        style={saysLinedUp(mark) ? BACK : { ...BACK, ...GONE }}
       >
         Reset
       </button>
