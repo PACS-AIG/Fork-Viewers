@@ -468,6 +468,8 @@ function ViewportScoutNavigator(props: withAppTypes) {
   return (
     <div
       data-cy="pacsai-scout-navigator"
+      // (the image it waits for: pacsai-hp's installLoadOrder fetches it early)
+      data-scout-image={scoutSrc ? undefined : scout.imageId}
       style={{
         position: 'absolute',
         bottom: 34,

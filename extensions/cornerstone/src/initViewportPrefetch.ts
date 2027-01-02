@@ -21,6 +21,9 @@ import { setPrefetchSet, markPrefetchLoaded } from './prefetchProgress';
 
 const REQUEST_TYPE = Enums.RequestType.Prefetch;
 
+/** One place fetches the stacks on screen, the nearest images first (milestone 19, F114: pacsai-hp's installLoadOrder). */
+const isInReadingOrder = (window as { PACSAI_LOAD_ORDER?: unknown }).PACSAI_LOAD_ORDER === '1';
+
 // Coalesce the burst of grid events fired during a single hang/stage change.
 const SETTLE_DEBOUNCE_MS = 250;
 
@@ -120,6 +123,9 @@ function initViewportPrefetch(
     });
 
     setPrefetchSet(allImageIds);
+    if (isInReadingOrder) {
+      return;
+    }
 
     const maxLen = stacks.reduce((m, s) => Math.max(m, s.length), 0);
     for (let i = 0; i < maxLen; i++) {

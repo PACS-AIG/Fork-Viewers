@@ -3,6 +3,7 @@ import PropTypes from 'prop-types';
 import { Enums, VolumeViewport3D, utilities as csUtils } from '@cornerstonejs/core';
 import ViewportImageScrollbar from './ViewportImageScrollbar';
 import { planeOfImageId } from './imagePlaneOf';
+import { loadedStrip, useStackLoading } from './useStackLoading';
 
 /**
  * Scroll minimap (PACS AI, build-spec "scroll minimap"): replaces the plain range
@@ -77,6 +78,31 @@ const PLANE_LETTER: Record<string, string> = { axial: 'A', coronal: 'C', sagitta
 // Accent follows the runtime theme (dark cyan / warm-night amber) via the --pacs-*
 // triplets defined in @ohif/ui tailwind.css; hex fallback for safety.
 const ACCENT = 'rgb(var(--pacs-primary-light, 49 215 255))';
+
+// ---- what has loaded ------------------------------------------------------------
+
+/** Images are fetched in reading order (milestone 19, F114: pacsai-hp's installLoadOrder). */
+const isInReadingOrder = (window as { PACSAI_LOAD_ORDER?: unknown }).PACSAI_LOAD_ORDER === '1';
+
+/** While the stack loads, a thin line along the track beside the images that are there: what can be rolled to at once. */
+function LoadedLine(props: withAppTypes) {
+  const loading = useStackLoading(props, 200);
+  return (
+    loading && (
+      <div
+        data-cy="pacsai-scroll-loaded"
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 2,
+          background: loadedStrip(loading, 'rgba(255, 255, 255, 0.6)'),
+        }}
+      />
+    )
+  );
+}
 
 // ---- component ------------------------------------------------------------------
 
@@ -294,6 +320,7 @@ function ViewportScrollMinimap(props: withAppTypes) {
               </div>
             );
           })}
+        {isInReadingOrder && <LoadedLine {...props} />}
       </div>
 
       {/* thumb */}

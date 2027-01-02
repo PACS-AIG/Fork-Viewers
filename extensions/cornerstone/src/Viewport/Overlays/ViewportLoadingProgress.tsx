@@ -1,9 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { cache, eventTarget, Enums } from '@cornerstonejs/core';
 import { Icons } from '@ohif/ui-next';
 import { subscribePrefetchProgress, PrefetchProgress } from '../../prefetchProgress';
-
-const { IMAGE_LOADED } = Enums.Events;
+import { useStackLoading } from './useStackLoading';
 
 /**
  * Whole-series load progress for a viewport.
@@ -24,9 +22,7 @@ const { IMAGE_LOADED } = Enums.Events;
  * cached (e.g. paging back to a stage whose series finished loading) it never
  * shows, so there's no flicker.
  *
- * Scoped to STACK viewports: `getImageIds()` + per-image `cache.getImage()` is a
- * reliable loaded-count for stacks, whereas volumes load through a separate cache
- * and would read here as perpetually unloaded. Volume viewports simply get no
+ * Scoped to STACK viewports (see useStackLoading). Volume viewports simply get no
  * indicator (they render progressively anyway).
  *
  * PREFETCH-AWARE FALLBACK: on a fast server the background prefetcher
@@ -40,81 +36,15 @@ const { IMAGE_LOADED } = Enums.Events;
  * per pane. The own-stack "Loading…" always wins when present (it's the pane the
  * user is actually looking at / scrolling).
  */
-function ViewportLoadingProgress({ viewportId, element, viewportData, servicesManager }: withAppTypes) {
-  const { cornerstoneViewportService, viewportGridService } = servicesManager.services;
-  const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null);
+function ViewportLoadingProgress(props: withAppTypes) {
+  const { viewportId, servicesManager } = props;
+  const { viewportGridService } = servicesManager.services;
+  const loading = useStackLoading(props);
+  const progress = loading && { loaded: loading.loaded.size, total: loading.imageIds.length };
   const [prefetch, setPrefetch] = useState<PrefetchProgress | null>(null);
   const [isActive, setIsActive] = useState(
     () => viewportGridService?.getActiveViewportId?.() === viewportId
   );
-  // Mutable so the IMAGE_LOADED handler reads the latest set without re-subscribing.
-  const stateRef = useRef<{ imageIds: Set<string>; loaded: Set<string>; total: number }>({
-    imageIds: new Set(),
-    loaded: new Set(),
-    total: 0,
-  });
-
-  useEffect(() => {
-    if (!element || !viewportData) {
-      setProgress(null);
-      return;
-    }
-
-    const viewport = cornerstoneViewportService.getCornerstoneViewport(viewportId);
-
-    if (!viewport || viewport.type !== Enums.ViewportType.STACK) {
-      setProgress(null);
-      return;
-    }
-
-    let imageIds: string[] = [];
-    try {
-      imageIds = viewport.getImageIds() ?? [];
-    } catch {
-      imageIds = [];
-    }
-
-    const total = imageIds.length;
-    if (!total) {
-      setProgress(null);
-      return;
-    }
-
-    // Seed from the cache so an already-loaded series shows no indicator and a
-    // partially-loaded one starts at the right percentage.
-    const loaded = new Set<string>();
-    imageIds.forEach(id => {
-      if (cache.getImage(id)) {
-        loaded.add(id);
-      }
-    });
-
-    stateRef.current = { imageIds: new Set(imageIds), loaded, total };
-
-    if (loaded.size >= total) {
-      setProgress(null);
-      return;
-    }
-
-    setProgress({ loaded: loaded.size, total });
-
-    const onImageLoaded = evt => {
-      const imageId = evt?.detail?.image?.imageId;
-      const st = stateRef.current;
-      if (!imageId || !st.imageIds.has(imageId) || st.loaded.has(imageId)) {
-        return;
-      }
-      st.loaded.add(imageId);
-      setProgress(
-        st.loaded.size >= st.total ? null : { loaded: st.loaded.size, total: st.total }
-      );
-    };
-
-    eventTarget.addEventListener(IMAGE_LOADED, onImageLoaded);
-    return () => {
-      eventTarget.removeEventListener(IMAGE_LOADED, onImageLoaded);
-    };
-  }, [element, viewportData, viewportId, cornerstoneViewportService]);
 
   // Track the shared background-prefetch progress (the whole visible layout).
   useEffect(() => subscribePrefetchProgress(setPrefetch), []);
