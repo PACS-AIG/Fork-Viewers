@@ -42,6 +42,23 @@ const thumbnailNoImageModalities = [
   'PMAP',
 ];
 
+/** One whose image failed is drawn a little later: the viewer asks for a failed image again by itself (initImageRetry). */
+async function pictureOf(
+  getImageSrc: (imageId: string) => Promise<string>,
+  imageId: string,
+  triesLeft = 4
+): Promise<string> {
+  try {
+    return await getImageSrc(imageId);
+  } catch (error) {
+    if (!triesLeft) {
+      throw error;
+    }
+    await new Promise(done => setTimeout(done, 2500));
+    return pictureOf(getImageSrc, imageId, triesLeft - 1);
+  }
+}
+
 /**
  *
  * @param {*} param0
@@ -237,7 +254,7 @@ export default function PanelStudyBrowserTracking({
         return;
       }
       // When the image arrives, render it and store the result in the thumbnailImgSrcMap
-      newImageSrcEntry[dSet.displaySetInstanceUID] = await getImageSrc(imageId);
+      newImageSrcEntry[dSet.displaySetInstanceUID] = await pictureOf(getImageSrc, imageId);
 
       setThumbnailImageSrcMap(prevState => {
         return { ...prevState, ...newImageSrcEntry };
@@ -327,7 +344,7 @@ export default function PanelStudyBrowserTracking({
           }
 
           // When the image arrives, render it and store the result in the thumbnailImgSrcMap
-          newImageSrcEntry[displaySetInstanceUID] = await getImageSrc(imageId);
+          newImageSrcEntry[displaySetInstanceUID] = await pictureOf(getImageSrc, imageId);
           setThumbnailImageSrcMap(prevState => {
             return { ...prevState, ...newImageSrcEntry };
           });

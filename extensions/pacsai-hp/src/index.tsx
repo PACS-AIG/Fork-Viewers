@@ -32,6 +32,7 @@ import { getSessionStudies, getShownRole, subscribeSessionStudies } from './prio
 import { configurePriorSwitching } from './priors/selectPrior';
 import initAttemptObservers from './attempt/initAttemptObservers';
 import installImagePoolHold from './startup/installImagePoolHold';
+import installLoadOrder from './startup/installLoadOrder';
 import { installParkedSuspend } from './startup/installParkedSuspend';
 import { getEmbedBridge } from './embed/browser';
 import { onParkedChange, IMAGES_WIDTH_VAR, IMAGES_BOTTOM_VAR } from './readingDock/readingDock';
@@ -88,6 +89,7 @@ import {
 import { linkOverlayItem, LINK_OVERLAY_ITEM_ID } from './overlays/linkOverlayItem';
 import { watchLinkTool } from './toolbar/linkTool';
 import initMomentumScroll from './momentum/initMomentumScroll';
+import installScrollToNewest from './momentum/scrollToNewest';
 import initPerfusion4DProvider from './perfusion/initPerfusion4DProvider';
 import registerHangingAttributes from './protocols/hangingAttributes';
 import { endCaseBrowsingMode } from './allinone/browsingMode';
@@ -231,6 +233,10 @@ const pacsaiHpExtension: Types.Extensions.Extension = {
     // Flick-and-coast wheel scrolling for stack viewports (kill switch:
     // PACSAI_FLAGS.disableMomentumScroll; debug: PACSAI_DEBUG_MOMENTUM).
     initMomentumScroll();
+    installScrollToNewest();
+
+    // Milestone 19, F114: one place decides which image is fetched next (the deploy's VIEWER_LOAD_ORDER; off: as before).
+    installLoadOrder({ servicesManager, extensionManager });
 
     // Synthetic TemporalPositionIdentifier (from AcquisitionNumber) for perfusion
     // series lacking standard temporal tags → cs3d 4D detection + dynamic volume +
