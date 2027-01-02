@@ -111,7 +111,7 @@ describe('Reset', () => {
     fireEvent.click(mark()!);
     const button = reset()!;
     fireEvent.click(button, { detail: 1 });
-    expect(button.style).toMatchObject({ opacity: '0', transition: 'visibility 0s 500ms' });
+    expect(button.style).toMatchObject({ opacity: '0', transition: 'all 0s 500ms, opacity 0s' });
     const above = jest.fn();
     document.body.addEventListener('dblclick', above);
     fireEvent.click(button, { detail: 2 });
@@ -124,6 +124,30 @@ describe('Reset', () => {
     expect(reset()!.style).toMatchObject({ opacity: '', transition: '', visibility: '' });
     fireEvent.click(reset()!, { detail: 2 });
     expect(mark()?.textContent).toBe('Linked');
+  });
+  // (in a pane too narrow for both it is on a line of its own under the mark)
+  it('takes up no height while it is not there: what stands below is right under the mark', () => {
+    show();
+    const upright = () => {
+      const button = document.querySelector<HTMLElement>('[data-cy="link-reset"]')!;
+      const { marginTop, maxHeight, paddingTop, paddingBottom } = button.style;
+      const { borderTopWidth, borderBottomWidth } = button.style;
+      return [
+        marginTop,
+        borderTopWidth,
+        paddingTop,
+        maxHeight,
+        paddingBottom,
+        borderBottomWidth,
+      ].map(parseFloat);
+    };
+    const none = [0, 0, 0, 0, 0, 0];
+    expect(upright()).toEqual(none);
+    fireEvent.click(mark()!);
+    fireEvent.click(mark()!);
+    expect(upright()).toEqual([4, 1, 1, 40, 1, 1]);
+    fireEvent.click(reset()!);
+    expect(upright()).toEqual(none);
   });
 });
 
